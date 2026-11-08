@@ -1,0 +1,61 @@
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+*secret*
+*credential*
+*api_key*
+*api-key*
+*access_token*
+*access-token*
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+*.token
+
+# Python bytecode and tooling
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local databases and data
+*.sqlite
+*.sqlite3
+*.db
+/data/
+/local_data/
+/local-data/
+/outputs/
+/output/
+
+# Private lead exports
+/exports/
+/lead_exports/
+/lead-exports/
+/private_leads/
+/private-leads/
+*lead_export*
+*lead-export*
+*private_lead*
+*private-lead*
+
+# Local editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
