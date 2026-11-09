@@ -18,8 +18,8 @@ Future capabilities are expected to be developed as focused, modular components:
 |---|---|
 | `.agents/skills/` | Reusable Codex skills and specialized project instructions. |
 | `docs/` | Business reference material and future technical specifications. |
-| `src/` | Future Python source code and agent implementations. |
-| `tests/` | Future automated tests and synthetic fixtures. |
+| `src/` | Python source code, including the local SQLite persistence component; future agent implementations. |
+| `tests/` | Automated standard-library tests and synthetic fixtures. |
 | `data/` | Local research datasets and private working data; contents are ignored by Git. |
 | `config/` | Non-sensitive application configuration. |
 | `exports/` | Generated CSV, JSON, and other output files; contents are ignored by Git. |
@@ -29,6 +29,7 @@ Future capabilities are expected to be developed as focused, modular components:
 ## Business and Operating References
 
 - **Business and ICP authority:** [`docs/business-context.md`](docs/business-context.md). Its qualification requirements are the single source of truth.
+- **SQLite database guide:** [`docs/database.md`](docs/database.md).
 - **Project operating rules:** [`AGENTS.md`](AGENTS.md).
 
 ## Security and API Spending
@@ -37,11 +38,11 @@ Keep credentials in local environment files, never in source control. `.gitignor
 
 ## Development and Testing
 
-Use modular Python conventions as source code is added. Prefer free, offline, or mocked tests with synthetic data. Use only commands and test infrastructure that actually exist in the project; do not assume a working setup. Live API tests and billable runs require separate approval. No source code or test suite is currently implemented.
+Use modular Python conventions. The local SQLite persistence component uses Python's standard library. Run its offline synthetic tests with `python -m unittest discover -s tests -v` from the repository root. Live API tests and billable runs require separate approval.
 
 ## Current Implementation Status
 
-The repository currently contains project instructions and business documentation, plus an initial directory structure. Agent functionality, integrations, automated workflows, and a configured test framework are not implemented.
+The repository contains project instructions, business and database documentation, a local SQLite persistence component, and offline unit tests. Live agents, integrations, enrichment, orchestration, and outbound communications are not implemented.
 
 ## Future Roadmap
 
