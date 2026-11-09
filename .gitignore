@@ -37,14 +37,16 @@ ENV/
 *.sqlite
 *.sqlite3
 *.db
-/data/
+/data/*
+!/data/.gitkeep
 /local_data/
 /local-data/
 /outputs/
 /output/
 
 # Private lead exports
-/exports/
+/exports/*
+!/exports/.gitkeep
 /lead_exports/
 /lead-exports/
 /private_leads/
@@ -53,6 +55,10 @@ ENV/
 *lead-export*
 *private_lead*
 *private-lead*
+
+# Local logs may contain sensitive research or contact data
+*.log
+/logs/
 
 # Local editor and operating system files
 .vscode/
