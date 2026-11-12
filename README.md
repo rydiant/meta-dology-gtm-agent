@@ -6,7 +6,7 @@ This repository is the foundation for a modular, evidence-driven GTM Engineering
 
 ## System Overview
 
-The planned system may support lead discovery, company and project research, ICP qualification, decision-maker identification, contact enrichment, email verification, messaging preparation, and future CRM or outreach integrations. These are planned capabilities; no agents, integrations, or automation workflows are implemented yet.
+The planned system may support lead discovery, company and project research, ICP qualification, decision-maker identification, contact enrichment, email verification, messaging preparation, and future CRM or outreach integrations. The repository includes a Deepline company-discovery adapter scaffold; live provider execution is disabled by default and its CLI connectivity and pricing bounds remain unverified.
 
 ## Planned Agent Architecture
 
@@ -18,7 +18,7 @@ Future capabilities are expected to be developed as focused, modular components:
 |---|---|
 | `.agents/skills/` | Reusable Codex skills and specialized project instructions. |
 | `docs/` | Business reference material and future technical specifications. |
-| `src/` | Python source code, including the local SQLite persistence component; future agent implementations. |
+| `src/` | Python source code, including local SQLite persistence and the mockable Deepline discovery adapter. |
 | `tests/` | Automated standard-library tests and synthetic fixtures. |
 | `data/` | Local research datasets and private working data; contents are ignored by Git. |
 | `config/` | Non-sensitive application configuration. |
@@ -42,11 +42,12 @@ Use modular Python conventions. The local SQLite persistence component uses Pyth
 
 ## Current Implementation Status
 
-The repository contains project instructions, business and database documentation, a local SQLite persistence component, and offline unit tests. Live agents, integrations, enrichment, orchestration, and outbound communications are not implemented.
+The repository contains project instructions, business and database documentation, a local SQLite persistence component, offline database tests, and a Deepline discovery connector scaffold with mock-oriented tests. No live research request, contact enrichment, orchestration, or outbound communication is enabled.
 
 ## Future Roadmap
 
 1. Define and validate the company-research data schema and evidence model.
-2. Implement and test local, non-paid research and qualification components against `docs/business-context.md`.
-3. Add controlled enrichment only after provider, privacy, and budget safeguards are designed and approved.
-4. Consider CRM, messaging, or outreach integrations only through separate implementation and authorization; keep sending disabled by default.
+2. Resolve Deepline CLI connectivity and pricing, then validate the discovery adapter and its offline tests in a Python-enabled environment.
+3. Implement and test local, non-paid qualification components against `docs/business-context.md`.
+4. Add controlled enrichment only after provider, privacy, and budget safeguards are designed and approved.
+5. Consider CRM, messaging, or outreach integrations only through separate implementation and authorization; keep sending disabled by default.
