@@ -1,0 +1,28 @@
+{
+  "rules_version": "1.0.0",
+  "geography": {
+    "qualifying_company_presence": "United States",
+    "all_us_states_eligible": true
+  },
+  "minimum_project_value_usd": 5000000,
+  "qualifying_value_types": [
+    "development_cost",
+    "total_development_cost",
+    "total_project_cost"
+  ],
+  "eligible_current_project_stages": [
+    "planning",
+    "pre-development",
+    "redevelopment",
+    "construction"
+  ],
+  "excluded_prospect_entity_types": [
+    "subsidiary",
+    "joint venture"
+  ],
+  "employee_count_preference": {
+    "minimum": 20,
+    "maximum": 100,
+    "is_hard_requirement": false
+  }
+}

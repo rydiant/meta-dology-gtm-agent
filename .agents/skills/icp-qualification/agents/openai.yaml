@@ -1,0 +1,4 @@
+interface:
+  display_name: "ICP Qualification"
+  short_description: "Evaluate companies against the approved ICP"
+  default_prompt: "Use $icp-qualification to evaluate this company from existing source-linked evidence."
