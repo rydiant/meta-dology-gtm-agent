@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Research"
+  short_description: "Research projects for known developers"
+  default_prompt: "Research projects for a known company record. Use authorized evidence, preserve unknowns, and do not perform ICP qualification."
