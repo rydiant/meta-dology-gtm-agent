@@ -115,7 +115,8 @@ class SchemaAndPersistenceTests(DatabaseTestCase):
 
     def test_contacts_allow_unknown_fields_to_remain_null(self) -> None:
         company = self.company()
-        contact = create_contact(company["id"], db_path=self.db_path)
+        with patch("gtm_engine.qualification.persistence.can_discover_contacts", return_value=True):
+            contact = create_contact(company["id"], db_path=self.db_path)
         self.assertIsNone(contact["full_name"])
         self.assertIsNone(contact["email_address"])
         self.assertEqual(contact["email_verification_status"], "Unknown")
@@ -143,12 +144,14 @@ class SchemaAndPersistenceTests(DatabaseTestCase):
     def test_evidence_cannot_reference_another_companys_contact(self) -> None:
         first = self.company("Fictional First Development LLC")
         second = self.company("Fictional Second Development LLC")
-        contact = create_contact(first["id"], full_name="Synthetic Person", db_path=self.db_path)
-        with self.assertRaises(sqlite3.IntegrityError):
-            add_source_evidence(
-                second["id"], "https://example.test", "Unrelated claim", "Public record",
-                "2026-11-09", contact_id=contact["id"], db_path=self.db_path,
-            )
+        with patch("gtm_engine.qualification.persistence.can_discover_contacts", return_value=True):
+            contact = create_contact(first["id"], full_name="Synthetic Person", db_path=self.db_path)
+        with patch("gtm_engine.qualification.persistence.can_discover_contacts", return_value=True):
+            with self.assertRaises(sqlite3.IntegrityError):
+                add_source_evidence(
+                    second["id"], "https://example.test", "Unrelated claim", "Public record",
+                    "2026-11-09", contact_id=contact["id"], db_path=self.db_path,
+                )
 
     def test_company_qualification_status_is_constrained(self) -> None:
         with self.assertRaises(ValueError):

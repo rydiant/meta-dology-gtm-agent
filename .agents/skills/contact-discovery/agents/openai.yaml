@@ -1,0 +1,4 @@
+interface:
+  display_name: "Contact Discovery"
+  short_description: "Find and verify relevant company decision-makers"
+  default_prompt: "Use $contact-discovery to identify evidence-backed development decision-makers at an authorized company."

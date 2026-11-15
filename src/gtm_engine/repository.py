@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from .database import connect_database
 
@@ -55,6 +55,24 @@ def _normalize_website(website: str | None) -> tuple[str | None, str | None]:
     if not domain or re.search(r"\s", domain):
         raise ValueError("Company website must contain a valid host name.")
     return f"https://{domain}", domain
+
+
+def _normalize_profile_url(value: str | None) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        sensitive = {"api_key", "apikey", "access_token", "token", "auth", "authorization", "password", "secret"}
+        if any(key.casefold().replace("-", "_") in sensitive for key, _ in parse_qsl(parsed.query)):
+            return None
+        host = parsed.hostname.casefold()
+        if host.startswith("www."):
+            host = host[4:]
+        return f"{host}{parsed.path.rstrip('/').casefold()}"
+    except (ValueError, AttributeError):
+        return None
 
 
 def _json_text(value: Any) -> str:
@@ -203,9 +221,55 @@ def create_contact(
     db_path: str | Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Insert a contact while allowing unverified fields to remain NULL."""
+    """Insert a contact only when the qualification gate permits progression."""
+    return create_contact_with_evidence(
+        company_id,
+        full_name=full_name,
+        job_title=job_title,
+        linkedin_url=linkedin_url,
+        email_address=email_address,
+        email_verification_status=email_verification_status,
+        db_path=db_path,
+        now=now,
+    )
+
+
+def create_contact_with_evidence(
+    company_id: str,
+    *,
+    full_name: str | None = None,
+    job_title: str | None = None,
+    linkedin_url: str | None = None,
+    email_address: str | None = None,
+    email_verification_status: str = "Unknown",
+    evidence: list[dict[str, Any]] | None = None,
+    db_path: str | Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Gate and transactionally insert a contact with source-evidence links.
+
+    The Phase 5 gate currently always denies access. The gate is rechecked after
+    reserving SQLite's writer slot so a future implementation cannot race a
+    qualification change between eligibility checking and persistence.
+    """
+    from .qualification.persistence import can_discover_contacts
+
+    if linkedin_url is not None and _normalize_profile_url(linkedin_url) is None:
+        raise ValueError("Contact profile URL must be a credential-free HTTP(S) URL.")
     record_id, timestamp = _new_id(), utc_timestamp(now)
+    evidence = evidence or []
     with connect_database(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not can_discover_contacts(company_id, db_path=db_path):
+            raise PermissionError("Contact persistence is blocked by the qualification eligibility gate.")
+        existing = None
+        if linkedin_url:
+            normalized = _normalize_profile_url(linkedin_url)
+            existing = next((row for row in connection.execute(
+                "SELECT * FROM contacts WHERE company_id = ? AND linkedin_url IS NOT NULL", (company_id,)
+            ) if _normalize_profile_url(row["linkedin_url"]) == normalized), None)
+        if existing is not None:
+            raise ValueError("A contact with this profile URL already exists for the company.")
         connection.execute(
             """INSERT INTO contacts (
                    id, company_id, full_name, job_title, linkedin_url, email_address,
@@ -214,6 +278,34 @@ def create_contact(
             (record_id, company_id, full_name, job_title, linkedin_url, email_address,
              email_verification_status, timestamp, timestamp),
         )
+        for item in evidence:
+            if not isinstance(item, dict):
+                raise ValueError("Contact evidence must contain object records.")
+            source_url = item.get("source_url")
+            claim = item.get("claim_supported")
+            evidence_type = item.get("evidence_type")
+            accessed_at = item.get("date_accessed")
+            parsed_url = urlsplit(source_url) if isinstance(source_url, str) else None
+            try:
+                parsed_access = datetime.fromisoformat(accessed_at.replace("Z", "+00:00")) if isinstance(accessed_at, str) else None
+            except ValueError:
+                parsed_access = None
+            if (parsed_url is None or parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname
+                    or _normalize_profile_url(source_url) is None
+                    or parsed_url.username or parsed_url.password
+                    or parsed_access is None or parsed_access.tzinfo is None
+                    or not isinstance(claim, str) or not claim.strip()
+                    or not isinstance(evidence_type, str) or not evidence_type.strip()
+                    or not isinstance(accessed_at, str) or not accessed_at.strip()):
+                raise ValueError("Contact evidence requires an HTTP(S) source, claim, type, and access timestamp.")
+            connection.execute(
+                """INSERT INTO source_evidence (
+                       id, company_id, contact_id, source_url, source_title,
+                       claim_supported, evidence_type, date_accessed, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (_new_id(), company_id, record_id, source_url, item.get("source_title"),
+                 claim, evidence_type, accessed_at, timestamp),
+            )
         row = connection.execute("SELECT * FROM contacts WHERE id = ?", (record_id,)).fetchone()
     return dict(row)
 
@@ -233,6 +325,14 @@ def add_source_evidence(
 ) -> dict[str, Any]:
     record_id, timestamp = _new_id(), utc_timestamp(now)
     with connect_database(db_path) as connection:
+        if contact_id is not None:
+            from .qualification.persistence import can_discover_contacts
+
+            connection.execute("BEGIN IMMEDIATE")
+            if not can_discover_contacts(company_id, db_path=db_path):
+                raise PermissionError("Contact evidence writes are blocked by the qualification eligibility gate.")
+            if _normalize_profile_url(source_url) is None:
+                raise ValueError("Contact evidence URL must be a credential-free HTTP(S) URL.")
         connection.execute(
             """INSERT INTO source_evidence (
                    id, company_id, project_id, contact_id, source_url, source_title,
@@ -263,6 +363,12 @@ def record_enrichment_attempt(
         raise ValueError("Enrichment cost must be a finite, nonnegative number.")
     record_id = _new_id()
     with connect_database(db_path) as connection:
+        if contact_id is not None:
+            from .qualification.persistence import can_discover_contacts
+
+            connection.execute("BEGIN IMMEDIATE")
+            if not can_discover_contacts(company_id, db_path=db_path):
+                raise PermissionError("Contact-linked attempt records are blocked by the qualification eligibility gate.")
         connection.execute(
             """INSERT INTO enrichment_attempts (
                    id, company_id, contact_id, provider_name, enrichment_type, attempt_status,
