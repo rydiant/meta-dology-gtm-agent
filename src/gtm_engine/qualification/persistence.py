@@ -30,8 +30,9 @@ def can_discover_contacts(
 ) -> bool:
     """Always fail closed until trusted reviewer authorization is integrated.
 
-    The SQLite schema stores no authenticated reviewer identity, signed approval,
-    or immutable decision record. Therefore a Qualified label or arbitrary JSON in
-    qualification_reason cannot authorize Contact Discovery.
+    Although schema v2 stores decision history, no trusted application identity
+    provider or production approval path is configured. Therefore a Qualified
+    label, stored decision row, or arbitrary JSON in qualification_reason cannot
+    authorize Contact Discovery through this production gate.
     """
     return False

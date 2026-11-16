@@ -9,7 +9,8 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 
 
 def _database_path(path: str | Path | None = None) -> Path:
@@ -39,14 +40,26 @@ def initialize_database(path: str | Path | None = None) -> Path:
     """Create missing tables and indexes without deleting existing data."""
     db_path = _database_path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    schema = SCHEMA_PATH.read_text(encoding="utf-8")
     with connect_database(db_path) as connection:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version not in (0, SCHEMA_VERSION):
+        if version < 0 or version > SCHEMA_VERSION:
             raise RuntimeError(
-                f"Unsupported database schema version {version}; expected {SCHEMA_VERSION}."
+                f"Unsupported database schema version {version}; latest supported is {SCHEMA_VERSION}."
             )
-        connection.executescript(
-            f"BEGIN IMMEDIATE;\n{schema}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
-        )
+        if version == 0:
+            schema = SCHEMA_PATH.read_text(encoding="utf-8")
+            connection.executescript(
+                f"BEGIN IMMEDIATE;\n{schema}\nPRAGMA user_version = 1;\nCOMMIT;"
+            )
+            version = 1
+        while version < SCHEMA_VERSION:
+            next_version = version + 1
+            migration = MIGRATIONS_DIR / f"{next_version:04d}_qualification_review.sql"
+            if not migration.is_file():
+                raise RuntimeError(f"Missing database migration for schema version {next_version}.")
+            sql = migration.read_text(encoding="utf-8")
+            connection.executescript(
+                f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {next_version};\nCOMMIT;"
+            )
+            version = next_version
     return db_path
