@@ -43,10 +43,10 @@ class DatabaseAdminTests(unittest.TestCase):
             migrate_database(target, confirm_target="wrong", backup_path=self.root / "before.db")
         report = migrate_database(target, confirm_target=str(target.resolve()), backup_path=self.root / "before.db")
         self.assertTrue(report["backup"]["valid"])
-        self.assertEqual(report["after"]["schema_version"], 2)
+        self.assertEqual(report["after"]["schema_version"], 3)
         self.assertTrue(report["after"]["valid"])
         with connect_database(target) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_failed_migration_recovers_from_verified_backup(self):
         target = self.root / "legacy-failure.db"

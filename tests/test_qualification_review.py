@@ -504,7 +504,7 @@ class QualificationReviewTests(unittest.TestCase):
         old_evidence = add_source_evidence(old_company["id"], "https://legacy.example.test", "Legacy evidence", "Synthetic", "2026-11-16T10:00:00Z", project_id=old_project["id"], db_path=legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], old_company["id"])
             self.assertEqual(connection.execute("SELECT id FROM projects").fetchone()[0], old_project["id"])
             self.assertEqual(connection.execute("SELECT id FROM source_evidence").fetchone()[0], old_evidence["id"])
@@ -513,11 +513,11 @@ class QualificationReviewTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("INSERT INTO qualification_review_requests(id,company_id,idempotency_key,review_status,proposed_status,proposed_facts_json,proposed_assessment_json,facts_fingerprint,rules_version,rules_fingerprint,evidence_fingerprint,project_ids_json,evidence_ids_json,company_snapshot_json,created_at,updated_at) VALUES('bad','missing','k','Pending Review','Qualified','[]','{}','f','1','f','f','[]','[]','{}','now','now')")
 
-    def test_repeated_v2_initialization_is_idempotent(self):
+    def test_repeated_schema_initialization_is_idempotent(self):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_decisions'").fetchone()[0], 1)
 
@@ -557,7 +557,7 @@ class QualificationReviewTests(unittest.TestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_review_requests'").fetchone()[0], 1)
 
     def test_production_contact_writes_and_qualification_persistence_stay_disabled(self):

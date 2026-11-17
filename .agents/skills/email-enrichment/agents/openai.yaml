@@ -1,0 +1,4 @@
+interface:
+  display_name: "Email Enrichment"
+  short_description: "Find professional work email candidates safely"
+  default_prompt: "Use $email-enrichment to find a work email candidate for an authorized contact."

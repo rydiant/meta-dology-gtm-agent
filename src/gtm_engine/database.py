@@ -9,7 +9,7 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 
 
@@ -54,9 +54,10 @@ def initialize_database(path: str | Path | None = None) -> Path:
             version = 1
         while version < SCHEMA_VERSION:
             next_version = version + 1
-            migration = MIGRATIONS_DIR / f"{next_version:04d}_qualification_review.sql"
-            if not migration.is_file():
+            migrations = sorted(MIGRATIONS_DIR.glob(f"{next_version:04d}_*.sql"))
+            if len(migrations) != 1:
                 raise RuntimeError(f"Missing database migration for schema version {next_version}.")
+            migration = migrations[0]
             sql = migration.read_text(encoding="utf-8")
             connection.executescript(
                 f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {next_version};\nCOMMIT;"

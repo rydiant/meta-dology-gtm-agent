@@ -96,25 +96,27 @@ All online pricing and provider claims are time-sensitive and should be rechecke
 
 ## Recommended future waterfall
 
-This is a design proposal only. **No waterfall is implemented or authorized to run.** Initial sequence for a human-reviewed, known person:
+The ordering below remains provisional provider-selection guidance. A mock-first orchestration component now implements provider selection, attempt counting, and budget reservation; see [`email-enrichment-waterfall.md`](email-enrichment-waterfall.md). **Live provider execution is disabled, no live adapters are configured, and no provider calls are authorized by this documentation.** Initial sequence for a human-reviewed, known person:
 
 1. **Findymail**: choose `findymail_find_from_business_profile` when an approved LinkedIn profile URL exists; otherwise `findymail_find_from_name` with a reviewed name and company domain. Do not call both with equivalent normalized inputs.
 2. **Datagma**: use only if attempt 1 returns no usable result and no identical provider-input tuple has already been attempted. Retain its status/confidence fields for review.
 3. **Prospeo or LeadMagic**: select one per run from available identifiers and cost controls. Prefer Prospeo only with a strict email-only input (`only_verified_email=true`, mobile flags false). Prefer LeadMagic when name/domain fit and the Deepline charge condition has been confirmed. Do not call both automatically just to maximize match count.
 
-**Maximum design proposal:** a future implementation should configure an initial cap of **3 provider attempts per contact** and enforce it in Python before each provider call. No attempt counter or three-call enforcement exists today. Count a provider request once even if it returns no match; retries, async polling, verification, or hidden provider subcalls must be separately bounded and accounted for, not used to evade the cap. A lower cap may be configured. If unit cost, failed-call billing, async behavior, or a hard run budget cannot be bounded, skip that provider and stop rather than falling back.
+**Attempt limit:** the mock-first component enforces a maximum of **3 actual provider invocations per contact** in Python and records each reservation in SQLite. This does not establish Deepline's hidden subcall, retry, async, or billing behavior; those remain unverified and must not be used to evade the cap. The component has no automatic retries. A lower cap may be configured. If unit cost, failed-call billing, async behavior, or a hard run budget cannot be bounded, skip that provider and stop rather than falling back. Production execution remains blocked until provider-specific billing behavior, trusted run authorization, and a production budget controller are verified.
 
 Before any future paid run, require a separate run-specific approval stating provider/tool IDs, action, number of people, estimated cost, hard maximum (no more than USD $2 for the run), and expected output. The existing $2 policy ceiling is not permission to spend. A programmatic controller must preflight the Deepline and upstream costs, track actual spend, limit requests, and fail closed. Do not rely on post-run usage reconciliation as an instantaneous cap.
 
-## Result handling and safety requirements for a future implementation
+## Result handling and safety requirements
+
+The mock-first component implements a subset of these controls for synthetic provider results. Live-provider-specific handling and any control marked as a future prerequisite remain unimplemented until live contracts and authorization are independently verified.
 
 - Send only the minimum identity inputs needed for the authorized lookup. Do not use personal-email, phone, mobile, or broad company-contact discovery options for work-email-only tasks.
 - Normalize the provider ID and input tuple for duplicate-attempt detection; avoid repeating the same provider call with the same effective identity inputs.
-- Preserve the raw provider response securely, provider/tool ID, normalized request fingerprint, retrieval time in UTC, cost/credit receipt, returned email status/confidence, and error/failure reason. Do not fabricate source URLs or verification status; provider responses currently do not consistently include citations or retrieval timestamps.
+- For any future live adapter, retain only the minimum permitted response details needed for audit; the current mock-first component deliberately does not store full raw responses. Preserve provider/tool ID, normalized request fingerprint, UTC retrieval time, reconciled cost receipt when available, returned email status/confidence, and error/failure reason. Do not fabricate source URLs or verification status; provider responses currently do not consistently include citations or retrieval timestamps.
 - An email returned without a usable and sufficiently supported work-email status remains **unverified / Needs Review**. “Found,” syntactically valid, provider-reported confidence, and a provider's “verified” claim are not interchangeable.
 - Require the exact employer/domain to match the reviewed target entity; affiliated entities or a similar employer name do not establish a match. Reject personal/free-mail domains for a professional work email.
 - Do not treat any unverified result as deliverable. Any verification step must be separately selected, costed, authorized, and stored with its own provider provenance and outcome.
-- Record attempts and errors without logging credentials or unnecessary personal data. No automatic switch to a paid provider, paid retry, CRM write, database write, or outbound action is permitted without separate implementation and authorization.
+- Record attempts and errors without logging credentials or unnecessary personal data. The mock-first component writes only to its local candidate/attempt tables when its fail-closed gates permit it; production authorization currently denies these writes. No live-provider-triggered CRM write, paid fallback, paid retry, or outbound action is enabled.
 
 ## Blockers and open questions
 
@@ -124,7 +126,7 @@ Before any future paid run, require a separate run-specific approval stating pro
 4. Tool output contracts have gaps: Hunter advertises confidence not present in its declared fields; Hunter domain-search nested confidence/source details are underspecified; Icypeas domain result items are underspecified; FullEnrich normalized output is incomplete.
 5. Whether catalog “verified” flags represent provider-side verification, an independent check, or a particular method is not consistently defined. Catch-all, unknown, and stale-address behavior need operational definitions.
 6. Data licensing, retention, permitted use, regional coverage, and privacy terms were not audited. Confirm these with the provider and Deepline before a pilot.
-7. Existing contact storage and enrichment-attempt schema may not preserve all required provider provenance, normalized inputs, verification details, cost receipts, or review history. No schema or database changes were made in this task.
+7. Task 7.2 added schema version 3 local run, attempt, event, and review-only candidate tables. They retain normalized provenance and cost estimates/actuals but not full raw provider responses or an independent billing receipt. The populated pilot database has not been migrated.
 8. Provider pricing changes over time; refresh both Deepline catalog details and official pricing immediately before any future execution.
 9. Production contact discovery remains fail-closed pending trusted reviewer authorization. This document does not relax that gate or authorize email enrichment.
 
