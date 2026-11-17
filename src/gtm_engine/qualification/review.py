@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..database import connect_database
-from .authentication import AuthenticatedReviewer, DenyAllReviewerAuthenticator, ReviewerAuthenticator
+from .authentication import AuthenticatedReviewer, DenyAllReviewerAuthenticator, ReviewerAuthenticator, ReviewerRole
 from .engine import evaluate_qualification, input_fingerprint, rules_fingerprint
 from .rules import DEFAULT_RULES_PATH, load_rules
 
@@ -34,6 +34,12 @@ def _canonical(value: Any) -> str:
 
 def _fingerprint(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _authorization_fingerprint(evidence_fingerprint: str, rules_fingerprint_value: str) -> str:
+    """Bind acknowledgement to both reviewed source data and the exact rules."""
+    return _fingerprint({"evidence_fingerprint": evidence_fingerprint,
+                         "rules_fingerprint": rules_fingerprint_value})
 
 
 def _new_id() -> str:
@@ -60,6 +66,12 @@ def _reviewer(authenticator: ReviewerAuthenticator, operation: str, request_id: 
                                         snapshot_fingerprint=snapshot_fingerprint)
     if not isinstance(principal, AuthenticatedReviewer) or not isinstance(principal.subject_ref, str) or not principal.subject_ref.strip():
         raise ReviewAuthorizationDenied("A trusted authenticated reviewer is required for this operation.")
+    if any(not isinstance(role, ReviewerRole) for role in principal.roles):
+        raise ReviewAuthorizationDenied("Reviewer roles must come from the trusted identity adapter.")
+    permitted = ({ReviewerRole.ADMIN} if operation == "invalidate_qualification"
+                 else {ReviewerRole.REVIEWER, ReviewerRole.ADMIN})
+    if not principal.roles.intersection(permitted):
+        raise ReviewAuthorizationDenied("The authenticated identity lacks permission for this review operation.")
     return principal
 
 
@@ -86,18 +98,18 @@ class QualificationReviewService:
         with connect_database(self.db_path) as connection:
             if operation == "invalidate_qualification":
                 row = connection.execute(
-                    "SELECT d.id AS resource_id, d.evidence_fingerprint FROM qualification_active_decisions a JOIN qualification_decisions d ON d.id = a.decision_id WHERE a.company_id = ?",
+                    "SELECT d.id AS resource_id, d.evidence_fingerprint, d.rules_fingerprint FROM qualification_active_decisions a JOIN qualification_decisions d ON d.id = a.decision_id WHERE a.company_id = ?",
                     (resource_id,),
                 ).fetchone()
             else:
                 row = connection.execute(
-                    "SELECT evidence_fingerprint FROM qualification_review_requests WHERE id = ?",
+                    "SELECT evidence_fingerprint, rules_fingerprint FROM qualification_review_requests WHERE id = ?",
                     (resource_id,),
                 ).fetchone()
         if row is None:
             raise ValueError("Review request or active decision not found.")
         return _reviewer(self._authenticator, operation, row["resource_id"] if "resource_id" in row.keys() else resource_id,
-                         row["evidence_fingerprint"])
+                         _authorization_fingerprint(row["evidence_fingerprint"], row["rules_fingerprint"]))
 
     def submit_review_request(
         self,
@@ -178,6 +190,7 @@ class QualificationReviewService:
             events = [dict(row) for row in connection.execute(
                 "SELECT * FROM qualification_review_events WHERE request_id = ? ORDER BY created_at, rowid", (request_id,)
             )]
+        current_rules = load_rules(self._rules_path)
         return {
             "request": dict(request),
             "assessment": json.loads(request["proposed_assessment_json"]),
@@ -186,7 +199,19 @@ class QualificationReviewService:
             "events": events,
             "reviewer_must_inspect_sources": True,
             "snapshot_matches_current_records": current_fingerprint == request["evidence_fingerprint"],
+            "rules_match_current": (current_rules["rules_version"] == request["rules_version"]
+                                    and rules_fingerprint(current_rules) == request["rules_fingerprint"]),
+            "authorization_fingerprint": _authorization_fingerprint(
+                request["evidence_fingerprint"], request["rules_fingerprint"]),
         }
+
+    def list_pending_review_packets(self) -> list[dict[str, Any]]:
+        """Return read-only packets for the offline review report."""
+        with connect_database(self.db_path) as connection:
+            ids = [row[0] for row in connection.execute(
+                "SELECT id FROM qualification_review_requests WHERE review_status = 'Pending Review' ORDER BY created_at, id"
+            )]
+        return [self.get_review_packet(request_id) for request_id in ids]
 
     def decision_history(self, company_id: str) -> list[dict[str, Any]]:
         """Read append-only decision events for audit; never infer eligibility from this alone."""
@@ -208,7 +233,8 @@ class QualificationReviewService:
             request = connection.execute("SELECT * FROM qualification_review_requests WHERE id = ?", (decision["request_id"],)).fetchone()
         packet = self.get_review_packet(request["id"])
         return {"decision": dict(decision), "review_packet": packet,
-                "snapshot_fingerprint": decision["evidence_fingerprint"]}
+                "snapshot_fingerprint": _authorization_fingerprint(
+                    decision["evidence_fingerprint"], decision["rules_fingerprint"])}
 
     def approve(self, request_id: str) -> dict[str, Any]:
         reviewer = self._authorized_reviewer("approve_qualification", request_id)

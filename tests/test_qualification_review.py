@@ -16,6 +16,7 @@ from gtm_engine.contacts import FixturePeopleProvider, discover_contacts
 from gtm_engine.database import SCHEMA_PATH, connect_database, initialize_database
 from gtm_engine.qualification import (
     AuthenticatedReviewer,
+    ReviewerRole,
     QualificationReviewService,
     ReviewAuthorizationDenied,
     StaleReviewRequest,
@@ -23,6 +24,7 @@ from gtm_engine.qualification import (
     evaluate_qualification,
     persist_qualification,
 )
+from gtm_engine.qualification.review_console import render_review_console, _source_link
 from gtm_engine.qualification.persistence import QualificationPersistenceRejected
 from gtm_engine.qualification.review import _has_current_qualified_decision
 from gtm_engine.repository import (
@@ -48,7 +50,7 @@ class SyntheticReviewerAuthenticator:
 
     def mark_packet_viewed(self, packet: dict) -> None:
         request = packet["request"]
-        self.viewed.add((request["id"], request["evidence_fingerprint"]))
+        self.viewed.add((request["id"], packet["authorization_fingerprint"]))
 
     def mark_decision_packet_viewed(self, packet: dict) -> None:
         decision = packet["decision"]
@@ -58,7 +60,7 @@ class SyntheticReviewerAuthenticator:
         self.calls.append((operation, resource_id, snapshot_fingerprint))
         if not self.allow or (resource_id, snapshot_fingerprint) not in self.viewed:
             return None
-        return AuthenticatedReviewer("synthetic-test:reviewer-001")
+        return AuthenticatedReviewer("synthetic-test:reviewer-001", frozenset({ReviewerRole.REVIEWER, ReviewerRole.ADMIN}))
 
 
 class QualificationReviewTests(unittest.TestCase):
@@ -134,7 +136,7 @@ class QualificationReviewTests(unittest.TestCase):
         self.assertEqual(decision["evidence_fingerprint"], request["evidence_fingerprint"])
         self.assertEqual(json.loads(decision["project_ids_json"]), [self.project["id"]])
         self.assertEqual(json.loads(decision["evidence_ids_json"]), json.loads(request["evidence_ids_json"]))
-        self.assertEqual(self.auth.calls[-1], ("approve_qualification", request["id"], request["evidence_fingerprint"]))
+        self.assertEqual(self.auth.calls[-1], ("approve_qualification", request["id"], packet["authorization_fingerprint"]))
         self.assertEqual(get_company(self.company["id"], db_path=self.db)["qualification_status"], "Qualified")
         self.assertTrue(_has_current_qualified_decision(self.company["id"], db_path=self.db))
 
@@ -180,6 +182,59 @@ class QualificationReviewTests(unittest.TestCase):
         with self.assertRaises(ReviewAuthorizationDenied):
             self.service.approve(request["id"])
         self.assertEqual(self.service.decision_history(self.company["id"]), [])
+
+    def test_agent_role_cannot_approve_or_manage_review(self):
+        request = self.submit(key="agent-role")
+        self.view(request["id"])
+        self.auth.authorize = lambda **kwargs: AuthenticatedReviewer(
+            "synthetic-test:agent", frozenset({ReviewerRole.AGENT})
+        )
+        with self.assertRaises(ReviewAuthorizationDenied):
+            self.service.approve(request["id"])
+        with self.assertRaises(ReviewAuthorizationDenied):
+            self.service.reject(request["id"], reason="synthetic")
+        self.assertEqual(self.service.decision_history(self.company["id"]), [])
+
+    def test_reviewer_role_cannot_invalidate_active_decision(self):
+        request = self.submit(key="reviewer-invalidation")
+        self.view(request["id"])
+        self.service.approve(request["id"])
+        self.auth.authorize = lambda **kwargs: AuthenticatedReviewer(
+            "synthetic-test:reviewer-only", frozenset({ReviewerRole.REVIEWER})
+        )
+        with self.assertRaises(ReviewAuthorizationDenied):
+            self.service.invalidate_active_decision(self.company["id"], reason="not permitted")
+        self.assertTrue(_has_current_qualified_decision(self.company["id"], db_path=self.db))
+
+    def test_offline_review_report_is_escaped_read_only_and_shows_stale_state(self):
+        with connect_database(self.db) as connection:
+            connection.execute("UPDATE companies SET company_name = ? WHERE id = ?", ("<script>alert(1)</script>", self.company["id"]))
+        request = self.submit(key="offline-report")
+        with connect_database(self.db) as connection:
+            connection.execute("UPDATE companies SET company_location = ? WHERE id = ?", ("changed", self.company["id"]))
+        page = render_review_console(self.service)
+        self.assertIn("READ ONLY", page)
+        self.assertIn("disabled", page)
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("STALE — new review required", page)
+        self.assertIn(request["evidence_fingerprint"], page)
+        self.assertIn("accessed 2026-11-16T10:00:00Z", page)
+
+    def test_review_report_withholds_credentials_and_does_not_link_unsafe_schemes(self):
+        self.assertNotIn("user:pass", _source_link("https://user:pass@source.example.test/private"))
+        self.assertIn("withheld", _source_link("https://user:pass@source.example.test/private"))
+        self.assertNotIn("href=", _source_link("javascript:alert(1)"))
+        with connect_database(self.db) as connection:
+            row = connection.execute("SELECT id FROM source_evidence LIMIT 1").fetchone()
+            connection.execute("UPDATE source_evidence SET source_url = ? WHERE id = ?",
+                               ("https://user:pass@synthetic.example.test/private", row[0]))
+        request = self.submit(key="credential-url-report")
+        packet = self.service.get_review_packet(request["id"])
+        self.auth.mark_packet_viewed(packet)
+        page = render_review_console(self.service)
+        self.assertNotIn("user:pass", page)
+        self.assertIn("[source URL withheld: embedded credentials]", page)
 
     def test_ai_forged_approval_fields_cannot_finalize_a_proposal(self):
         request = self.service.submit_review_request(

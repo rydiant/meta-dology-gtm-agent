@@ -42,11 +42,15 @@ Each step has a recovery policy. The default is `manual_review`. Only steps expl
 
 Timestamps are UTC ISO 8601 strings with a `Z` suffix and microsecond precision. Checkpoint objects are JSON-serialized text.
 
+## Backup, validation, migration, and recovery operations
+
+`python -m gtm_engine.database_admin` provides explicit `version`, read-only `validate`, online `backup`, guarded `migrate`, and guarded `restore` commands. The online backup API includes committed WAL pages and validates integrity and foreign keys. Migration requires exact resolved target confirmation and a fresh backup. Restore requires a verified source, target confirmation, target safety backup, and no target WAL/SHM sidecars. See [`production-qualification-authorization.md`](production-qualification-authorization.md) for command examples and operational limitations. These commands do not authenticate an operator or authorize a production change; production migration still requires separate approval, stopped writers, and a tested recovery plan.
+
 ## Current Limitations
 
 - This component provides persistence only. There are no agents, provider integrations, paid enrichment calls, outbound messaging, or workflow executor.
 - The database stores local records without encryption. Protect the machine and local database file with appropriate operating-system access controls; the file is excluded from Git.
-- SQLite serializes local writers; step claims and qualification decisions are guarded transactionally, but high write throughput and distributed multi-host coordination are not implemented. Automated backup/restore, migration CLI, retention policy, and production deployment controls remain future work.
+- SQLite serializes local writers; step claims and qualification decisions are guarded transactionally, but high write throughput and distributed multi-host coordination are not implemented. Backup/restore and migration commands are explicit operator tools, not automated schedules or production deployment controls. Retention policy remains future work.
 - Email verification statuses and step recovery policies are storage-level conventions, not provider verification or authorization.
 - The documented $2 paid-run limit remains an instruction-level policy. No application-level spending controller is implemented here.
 

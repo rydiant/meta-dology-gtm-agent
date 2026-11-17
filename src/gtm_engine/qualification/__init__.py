@@ -4,7 +4,7 @@ from .engine import evaluate_company, evaluate_qualification
 from .persistence import can_discover_contacts, persist_qualification
 from .rules import load_rules
 from .review import QualificationReviewService, ReviewAuthorizationDenied, StaleReviewRequest
-from .authentication import AuthenticatedReviewer, DenyAllReviewerAuthenticator, ReviewerAuthenticator
+from .authentication import AuthenticatedReviewer, DenyAllReviewerAuthenticator, ReviewerAuthenticator, ReviewerRole
 
 __all__ = [
     "can_discover_contacts",
@@ -17,5 +17,6 @@ __all__ = [
     "QualificationReviewService",
     "ReviewAuthorizationDenied",
     "ReviewerAuthenticator",
+    "ReviewerRole",
     "StaleReviewRequest",
 ]
