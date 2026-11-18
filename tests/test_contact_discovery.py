@@ -383,7 +383,7 @@ class ContactPersistenceTests(ContactTestCase):
         self.assertIsNone(saved["contact"]["email_address"])
         self.assertEqual(len(saved["evidence"]), 3)
         self.assertTrue(all(item["contact_id"] == saved["contact"]["id"] for item in saved["evidence"]))
-        self.assertIn("employment_evidence_date", saved["metadata_not_persisted"])
+        self.assertTrue(any("publication dates" in item for item in saved["metadata_persisted"]))
         self.assertEqual(saved["research_record"]["research_status"], "Accepted")
         with connect_database(self.db_path) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM source_evidence WHERE contact_id = ?", (saved["contact"]["id"],)).fetchone()[0], 3)

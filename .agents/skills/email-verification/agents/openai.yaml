@@ -1,0 +1,4 @@
+interface:
+  display_name: "Email Verification"
+  short_description: "Verify stored work-email candidates safely"
+  default_prompt: "Use $email-verification to review an existing professional email candidate."

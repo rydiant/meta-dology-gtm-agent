@@ -8,7 +8,7 @@ import re
 import sqlite3
 import unicodedata
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -80,6 +80,30 @@ def _json_text(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     except (TypeError, ValueError) as error:
         raise ValueError("Checkpoint data must be JSON-serializable.") from error
+
+
+def _evidence_metadata_json(value: dict[str, Any]) -> str:
+    """Bound structured source facts and refuse credential-bearing metadata."""
+    sensitive = re.compile(r"(api.?key|secret|access.?token|authorization|password|credential|cookie)", re.I)
+    secret_text = re.compile(r"(?i)(?:\bBearer\s+\S+|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^\s,&]+)")
+
+    def inspect(item: Any) -> None:
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if not isinstance(key, str) or sensitive.search(key):
+                    raise ValueError("Evidence metadata cannot contain credential-like fields.")
+                inspect(child)
+        elif isinstance(item, list):
+            for child in item:
+                inspect(child)
+        elif isinstance(item, str) and secret_text.search(item):
+            raise ValueError("Evidence metadata cannot contain credential-like values.")
+
+    inspect(value)
+    encoded = _json_text(value)
+    if len(encoded) > 16384:
+        raise ValueError("Evidence metadata exceeds the 16 KiB storage limit.")
+    return encoded
 
 
 def _safe_error_details(value: str | None) -> str | None:
@@ -285,6 +309,20 @@ def create_contact_with_evidence(
             claim = item.get("claim_supported")
             evidence_type = item.get("evidence_type")
             accessed_at = item.get("date_accessed")
+            published_at = item.get("published_at")
+            metadata = item.get("evidence_metadata")
+            metadata_json = None
+            if metadata is not None:
+                if not isinstance(metadata, dict):
+                    raise ValueError("Evidence metadata must be an object or null.")
+                metadata_json = _evidence_metadata_json(metadata)
+            if published_at is not None:
+                if not isinstance(published_at, str):
+                    raise ValueError("Evidence publication date must be ISO text or null.")
+                try:
+                    date.fromisoformat(published_at[:10])
+                except ValueError as error:
+                    raise ValueError("Evidence publication date must be ISO text or null.") from error
             parsed_url = urlsplit(source_url) if isinstance(source_url, str) else None
             try:
                 parsed_access = datetime.fromisoformat(accessed_at.replace("Z", "+00:00")) if isinstance(accessed_at, str) else None
@@ -301,10 +339,11 @@ def create_contact_with_evidence(
             connection.execute(
                 """INSERT INTO source_evidence (
                        id, company_id, contact_id, source_url, source_title,
-                       claim_supported, evidence_type, date_accessed, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       claim_supported, evidence_type, date_accessed, created_at,
+                       published_at, evidence_metadata_json
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (_new_id(), company_id, record_id, source_url, item.get("source_title"),
-                 claim, evidence_type, accessed_at, timestamp),
+                 claim, evidence_type, accessed_at, timestamp, published_at, metadata_json),
             )
         row = connection.execute("SELECT * FROM contacts WHERE id = ?", (record_id,)).fetchone()
     return dict(row)
@@ -320,6 +359,8 @@ def add_source_evidence(
     source_title: str | None = None,
     project_id: str | None = None,
     contact_id: str | None = None,
+    published_at: str | None = None,
+    evidence_metadata: dict[str, Any] | None = None,
     db_path: str | Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -333,13 +374,23 @@ def add_source_evidence(
                 raise PermissionError("Contact evidence writes are blocked by the qualification eligibility gate.")
             if _normalize_profile_url(source_url) is None:
                 raise ValueError("Contact evidence URL must be a credential-free HTTP(S) URL.")
+        if evidence_metadata is not None and not isinstance(evidence_metadata, dict):
+            raise ValueError("Evidence metadata must be an object or null.")
+        metadata_json = None if evidence_metadata is None else _evidence_metadata_json(evidence_metadata)
+        if published_at is not None:
+            if not isinstance(published_at, str):
+                raise ValueError("Evidence publication date must be ISO text or null.")
+            try:
+                date.fromisoformat(published_at[:10])
+            except ValueError as error:
+                raise ValueError("Evidence publication date must be ISO text or null.") from error
         connection.execute(
             """INSERT INTO source_evidence (
                    id, company_id, project_id, contact_id, source_url, source_title,
-                   claim_supported, evidence_type, date_accessed, created_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   claim_supported, evidence_type, date_accessed, created_at, published_at, evidence_metadata_json
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (record_id, company_id, project_id, contact_id, source_url, source_title,
-             claim_supported, evidence_type, date_accessed, timestamp),
+             claim_supported, evidence_type, date_accessed, timestamp, published_at, metadata_json),
         )
         row = connection.execute("SELECT * FROM source_evidence WHERE id = ?", (record_id,)).fetchone()
     return dict(row)

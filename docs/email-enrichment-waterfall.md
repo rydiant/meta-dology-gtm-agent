@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-This component prepares professional email candidates for human review for an existing contact. It is not contact discovery, independent email verification, or outreach. The implementation contains orchestration interfaces and mock adapters only. Production contact authorization remains deny-all, the production provider registry has no live adapters, and no provider execution is enabled. Catalog price snapshots in [Email Enrichment Providers](email-enrichment-providers.md) are not verified live billing.
+This component prepares professional email candidates for human review for an existing contact. It is not contact discovery, independent email verification, or outreach. The implementation contains orchestration interfaces and mock adapters only. Production contact authorization remains deny-all, the production provider registry has no live adapters, and no provider execution is enabled. Independent mailbox checks are a separate mock-first workflow in [Email Verification](email-verification.md); that component also has no live provider adapter or production authorization. Catalog price snapshots in [Email Enrichment Providers](email-enrichment-providers.md) are not verified live billing.
 
 ## Inputs and trusted identity
 
@@ -22,7 +22,7 @@ The run authorization boundary defaults to deny. The application's USD $2 ceilin
 
 ## Candidate evidence and handling
 
-Responses are normalized to allowlisted fields without retaining raw provider payloads or secrets. Candidate handling checks syntax, rejects personal domains, requires the stored company domain, and compares available provider identity claims with the stored contact. Name-based patterns and provider claims are not proof of ownership or deliverability. Missing or ambiguous identity remains `Needs Review`; personal, invalid, unrelated, or contradictory matches are rejected or marked conflicting. Candidate email is stored separately from `contacts.email_address` and can never be marked Verified or Deliverable by this component. Independent deliverability verification and human acceptance are outside this implementation.
+Responses are normalized to allowlisted fields without retaining raw provider payloads or secrets. Candidate handling checks syntax, rejects personal domains, requires the stored company domain, and compares available provider identity claims with the stored contact. Name-based patterns and provider claims are not proof of ownership or deliverability. Missing or ambiguous identity remains `Needs Review`; personal, invalid, unrelated, or contradictory matches are rejected or marked conflicting. Candidate email is stored separately from `contacts.email_address` and can never be marked Verified or Deliverable by this component. Independent deliverability verification is described in [Email Verification](email-verification.md); final human approval remains unavailable.
 
 Candidate provenance records provider and tool identifiers, UTC retrieval time, input fingerprint, provider status and safe reference fields. Attempt records retain status, estimated and reconciled cost, timestamps, and error code. Skipped providers have separate event records. These records avoid raw response and credential storage.
 

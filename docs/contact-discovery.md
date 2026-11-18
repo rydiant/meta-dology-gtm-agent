@@ -51,7 +51,7 @@ Provider details must be refreshed with Deepline catalog metadata before any sep
 
 `contacts` stores only `company_id`, `full_name`, `job_title`, `linkedin_url`, and email-verification fields. The contact discovery persistence function always revalidates evidence and the qualification gate, stores no email, and writes the contact plus its `source_evidence` links in one transaction. The repository-level `create_contact()` now uses the same gate; duplicate profile URLs are checked under a SQLite writer lock. Fresh-connection readback is used after a permitted test write.
 
-The schema cannot represent structured first/last name, seniority, job function, employment status/date, review status, relevance rationale, conflicts, or immutable reviewer/decision provenance. Those fields remain in the returned research record and are not silently claimed as persisted. A future additive migration should introduce versioned contact-research records and structured evidence publication dates/status/reviewer fields before any live pilot. Existing databases were not migrated.
+The schema still cannot represent structured first/last name, seniority, job function, research review status, relevance rationale, conflicts, or authenticated reviewer provenance. Schema v4 adds nullable evidence publication dates and bounded allowlisted identity/employment/role facts; older rows retain NULLs and do not acquire inferred dates. Separate `contact_email_ownership` evidence is required before a candidate can become Eligible for Policy Approval. That email-ownership review workflow is not implemented, and the production gate remains deny-all.
 
 ## Current implementation and live-pilot prerequisites
 

@@ -363,7 +363,7 @@ class BudgetMigrationAndPersistenceTests(EmailEnrichmentTestCase):
             row = connection.execute("SELECT reserved_usd, actual_spend_usd FROM email_enrichment_runs WHERE id='synthetic-run'").fetchone()
             self.assertLessEqual(row[0] + row[1], 0.02)
 
-    def test_migration_v1_to_v3_preserves_ids_and_adds_review_tables(self):
+    def test_migration_v1_to_v4_preserves_ids_and_adds_review_tables(self):
         legacy = Path(self.temp.name) / "legacy-v1.db"
         connection = sqlite3.connect(legacy)
         try:
@@ -376,38 +376,37 @@ class BudgetMigrationAndPersistenceTests(EmailEnrichmentTestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({"email_enrichment_runs", "email_enrichment_attempts", "email_enrichment_events",
-                             "email_enrichment_candidates"}.issubset(tables))
+                             "email_enrichment_candidates", "email_verification_records"}.issubset(tables))
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], company["id"])
             self.assertEqual(connection.execute("SELECT id FROM contacts").fetchone()[0], contact["id"])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_v3_migration_failure_rolls_back_and_can_be_retried(self):
-        legacy = Path(self.temp.name) / "v2-failure.db"
+    def test_v4_migration_failure_rolls_back_and_can_be_retried(self):
+        legacy = Path(self.temp.name) / "v3-failure.db"
         with connect_database(legacy) as connection:
             connection.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA_PATH.read_text(encoding='utf-8')}\nPRAGMA user_version=1;\nCOMMIT;")
-        initialize_database(legacy)
+            migrations = Path(__file__).resolve().parents[1] / "src" / "gtm_engine" / "migrations"
+            for version in (2, 3):
+                migration = next(migrations.glob(f"{version:04d}_*.sql"))
+                connection.executescript(f"BEGIN IMMEDIATE;\n{migration.read_text(encoding='utf-8')}\nPRAGMA user_version={version};\nCOMMIT;")
         with connect_database(legacy) as connection:
-            connection.execute("DROP TABLE email_enrichment_runs")
-            connection.execute("DROP TABLE email_enrichment_attempts")
-            connection.execute("DROP TABLE email_enrichment_events")
-            connection.execute("DROP TABLE email_enrichment_candidates")
-            connection.execute("PRAGMA user_version=2")
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
         bad_migrations = Path(self.temp.name) / "migrations"
         bad_migrations.mkdir()
-        (bad_migrations / "0003_email_enrichment.sql").write_text("CREATE TABLE partial_v3(id TEXT); INVALID SQL;", encoding="utf-8")
+        (bad_migrations / "0004_email_verification.sql").write_text("CREATE TABLE partial_v4(id TEXT); INVALID SQL;", encoding="utf-8")
         with patch("gtm_engine.database.MIGRATIONS_DIR", bad_migrations):
             with self.assertRaises(sqlite3.OperationalError):
                 initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v3'").fetchone())
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v4'").fetchone())
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_attempt_and_candidate_persist_transactionally_and_remain_not_verified(self):
         registry = ProviderRegistry(make_specs(), {"findymail": QueueAdapter([email_result("ada@northstar.example.test")])})

@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -501,10 +502,18 @@ class QualificationReviewTests(unittest.TestCase):
         connection.close()
         old_company = create_company("Legacy Synthetic Developer", db_path=legacy)
         old_project = create_project(old_company["id"], "Legacy Project", db_path=legacy)
-        old_evidence = add_source_evidence(old_company["id"], "https://legacy.example.test", "Legacy evidence", "Synthetic", "2026-11-16T10:00:00Z", project_id=old_project["id"], db_path=legacy)
+        old_evidence = {"id": str(uuid.uuid4())}
+        with connect_database(legacy) as connection:
+            connection.execute(
+                """INSERT INTO source_evidence
+                   (id, company_id, project_id, source_url, claim_supported, evidence_type, date_accessed, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (old_evidence["id"], old_company["id"], old_project["id"], "https://legacy.example.test",
+                 "Legacy evidence", "Synthetic", "2026-11-16T10:00:00Z", "2026-11-16T10:00:00Z"),
+            )
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], old_company["id"])
             self.assertEqual(connection.execute("SELECT id FROM projects").fetchone()[0], old_project["id"])
             self.assertEqual(connection.execute("SELECT id FROM source_evidence").fetchone()[0], old_evidence["id"])
@@ -517,7 +526,7 @@ class QualificationReviewTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_decisions'").fetchone()[0], 1)
 
@@ -557,7 +566,7 @@ class QualificationReviewTests(unittest.TestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_review_requests'").fetchone()[0], 1)
 
     def test_production_contact_writes_and_qualification_persistence_stay_disabled(self):

@@ -53,6 +53,8 @@ def persist_contact_candidate(
             "claim_supported": item["claim_supported"],
             "evidence_type": f"contact_{item['evidence_type']}",
             "date_accessed": item["source_accessed_at"],
+            "published_at": item.get("published_at"),
+            "evidence_metadata": _evidence_metadata(item),
         }
         for item in validated["evidence"]
     ]
@@ -79,6 +81,15 @@ def persist_contact_candidate(
         "contact": dict(readback),
         "evidence": evidence_rows,
         "research_record": validated,
-        "metadata_persisted": ["full_name", "job_title", "profile_url", "source_evidence URLs and access timestamps"],
-        "metadata_not_persisted": ["first_name", "last_name", "seniority", "job_function", "employment_status", "employment_evidence_date", "research_status", "relevance_reason", "missing_information", "conflicting_information"],
+        "metadata_persisted": ["full_name", "job_title", "profile_url", "source_evidence URLs, access timestamps, publication dates, and allowlisted evidence facts"],
+        "metadata_not_persisted": ["first_name", "last_name", "seniority", "job_function", "research_status", "relevance_reason", "missing_information", "conflicting_information"],
     }
+
+
+def _evidence_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    """Persist only facts used to validate person, employer, role, and email association."""
+    allowed = {
+        "full_name", "profile_url", "employment_status", "employer_relation",
+        "company_name", "company_domain", "job_title", "responsibilities", "email_sha256",
+    }
+    return {key: item[key] for key in allowed if key in item and item[key] is not None}
