@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
@@ -69,10 +71,88 @@ class SchemaAndPersistenceTests(DatabaseTestCase):
             self.assertIsNone(found)
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
 
+    def test_schema_script_cannot_commit_partial_initialization(self) -> None:
+        script = self.db_path.with_name("premature_commit.sql")
+        script.write_text("CREATE TABLE partial(id INTEGER); COMMIT;", encoding="utf-8")
+        untouched = self.db_path.with_name("uninitialized.db")
+        with patch("gtm_engine.database.SCHEMA_PATH", script), self.assertRaises(sqlite3.DatabaseError):
+            initialize_database(untouched)
+        with connect_database(untouched) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+            self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_schema WHERE name='partial'").fetchone())
+
+    def test_initialization_reports_lock_timeout_without_changing_schema(self) -> None:
+        @contextmanager
+        def short_wait(path):
+            with connect_database(path) as connection:
+                connection.execute("PRAGMA busy_timeout=25")
+                yield connection
+
+        with connect_database(self.db_path) as held:
+            held.execute("BEGIN IMMEDIATE")
+            with patch("gtm_engine.database.connect_database", short_wait):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "SQLite migration lock") as error:
+                    initialize_database(self.db_path)
+            self.assertEqual(error.exception.__cause__.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+            self.assertEqual(held.execute("PRAGMA user_version").fetchone()[0], 8)
+
     def test_initialization_and_reinitialization_preserve_records(self) -> None:
         company = self.company()
         initialize_database(self.db_path)
         self.assertEqual(get_company(company["id"], db_path=self.db_path)["company_name"], company["company_name"])
+
+    def test_two_processes_initialize_the_same_v7_database(self) -> None:
+        legacy = self.db_path.with_name("legacy.db")
+        with patch("gtm_engine.database.SCHEMA_VERSION", 7):
+            initialize_database(legacy)
+        company = create_company("Fictional Migration Fixture", db_path=legacy)
+        child = """
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+from gtm_engine import database
+
+db, marker = map(Path, sys.argv[1:])
+connect = database.connect_database
+
+@contextmanager
+def observed_connection(path):
+    with connect(path) as connection:
+        def observe(sql):
+            if sql.strip().rstrip(";") == "BEGIN IMMEDIATE":
+                marker.touch()
+        connection.set_trace_callback(observe)
+        yield connection
+
+with patch.object(database, "connect_database", observed_connection):
+    database.initialize_database(db)
+"""
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+        markers = [legacy.with_name(f"writer-{index}") for index in range(2)]
+        with connect_database(legacy) as held, ExitStack() as stack:
+            held.execute("BEGIN IMMEDIATE")
+            try:
+                workers = [
+                    stack.enter_context(subprocess.Popen(
+                        [sys.executable, "-B", "-c", child, str(legacy), str(marker)],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )) for marker in markers
+                ]
+                deadline = time.monotonic() + 4
+                while not all(marker.exists() for marker in markers) and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                self.assertTrue(all(marker.exists() for marker in markers))
+            finally:
+                held.rollback()
+            for worker in workers:
+                stdout, stderr = worker.communicate(timeout=12)
+                self.assertEqual(worker.returncode, 0, stdout + stderr)
+        with connect_database(legacy) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(get_company(company["id"], db_path=legacy), company)
 
     def test_all_required_tables_exist(self) -> None:
         with connect_database(self.db_path) as connection:

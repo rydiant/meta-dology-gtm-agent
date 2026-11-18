@@ -123,8 +123,13 @@ def _claim_stage(database_path: str | Path, workflow_id: str, stage_id: StageId,
     except WorkflowPersistenceError:
         connection.rollback()
         raise
+    except sqlite3.IntegrityError as error:
+        connection.rollback()
+        raise WorkflowPersistenceError("stage_claim_conflict", "A database constraint rejected the stage claim.") from error
     except sqlite3.OperationalError as error:
         connection.rollback()
+        if (getattr(error, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
         raise WorkflowPersistenceError("database_busy", "Could not atomically claim the workflow stage.") from error
     finally:
         connection.close()

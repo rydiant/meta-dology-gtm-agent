@@ -73,35 +73,62 @@ def service_connection(path: str | Path, transaction: sqlite3.Connection | None,
     yield transaction
 
 
+def _apply_schema_sql(connection: sqlite3.Connection, sql: str) -> None:
+    """Execute complete statements without releasing the migration writer lock."""
+    def authorize(action, *_):
+        if action in (sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    # executescript implicitly commits the active transaction on legacy connections.
+    # Let SQLite recognize statement boundaries, including full trigger bodies.
+    connection.set_authorizer(authorize)
+    try:
+        *segments, tail = sql.split(";")
+        statement = ""
+        for segment in segments:
+            statement += segment + ";"
+            if sqlite3.complete_statement(statement):
+                connection.execute(statement)
+                statement = ""
+        if (statement + tail).strip():
+            connection.execute(statement + tail)
+    finally:
+        connection.set_authorizer(None)
+
+
 def initialize_database(path: str | Path | None = None) -> Path:
     """Create missing tables and indexes without deleting existing data."""
     db_path = _database_path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with connect_database(db_path) as connection:
-        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version < 0 or version > SCHEMA_VERSION:
-            raise RuntimeError(
-                f"Unsupported database schema version {version}; latest supported is {SCHEMA_VERSION}."
-            )
-        if version == 8:
-            validate_simulation_schema(connection)
-        if version == 0:
-            schema = SCHEMA_PATH.read_text(encoding="utf-8")
-            connection.executescript(
-                f"BEGIN IMMEDIATE;\n{schema}\nPRAGMA user_version = 1;\nCOMMIT;"
-            )
-            version = 1
-        while version < SCHEMA_VERSION:
-            next_version = version + 1
-            migrations = sorted(MIGRATIONS_DIR.glob(f"{next_version:04d}_*.sql"))
-            if len(migrations) != 1:
-                raise RuntimeError(f"Missing database migration for schema version {next_version}.")
-            migration = migrations[0]
-            sql = migration.read_text(encoding="utf-8")
-            connection.executescript(f"BEGIN IMMEDIATE;\n{sql}")
-            if next_version == 8:
-                validate_simulation_schema(connection)
-            connection.execute(f"PRAGMA user_version = {next_version}")
-            connection.commit()
-            version = next_version
-    return db_path
+    try:
+        with connect_database(db_path) as connection:
+            while True:
+                connection.execute("BEGIN IMMEDIATE")
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                if version < 0 or version > SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Unsupported database schema version {version}; latest supported is {SCHEMA_VERSION}."
+                    )
+                if version == SCHEMA_VERSION:
+                    if version == 8:
+                        validate_simulation_schema(connection)
+                    return db_path
+                next_version = version + 1
+                migration = SCHEMA_PATH
+                if version:
+                    migrations = sorted(MIGRATIONS_DIR.glob(f"{next_version:04d}_*.sql"))
+                    if len(migrations) != 1:
+                        raise RuntimeError(f"Missing database migration for schema version {next_version}.")
+                    migration = migrations[0]
+                _apply_schema_sql(connection, migration.read_text(encoding="utf-8"))
+                if next_version == 8:
+                    validate_simulation_schema(connection)
+                connection.execute(f"PRAGMA user_version = {next_version}")
+                connection.commit()
+    except sqlite3.OperationalError as error:
+        if (getattr(error, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        raise sqlite3.OperationalError(
+            "Database initialization could not acquire or retain the SQLite migration lock within the configured wait."
+        ) from error

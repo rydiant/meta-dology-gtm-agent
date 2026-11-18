@@ -279,6 +279,31 @@ class OfflineStageExecutionTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 0)
         self.assertEqual(self.run_discovery()["stages"][0]["state"], "Completed")
 
+    def test_claim_constraint_failure_rolls_back_state_and_attempt_counters(self):
+        with connect_database(self.db) as connection:
+            connection.execute("""CREATE TRIGGER interrupt_claim BEFORE UPDATE OF workflow_status ON workflow_runs
+                WHEN NEW.workflow_status='Processing' BEGIN SELECT RAISE(ABORT, 'synthetic claim failure'); END""")
+        with self.assertRaises(WorkflowPersistenceError) as error:
+            self.run_discovery()
+        self.assertEqual(error.exception.code, "stage_claim_conflict")
+        self.assertIsInstance(error.exception.__cause__, sqlite3.IntegrityError)
+        self.assertEqual(get_workflow_status(self.db, self.plan["workflow_id"]), self.plan)
+        with connect_database(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT attempt_count FROM workflow_runs").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 0)
+            connection.execute("DROP TRIGGER interrupt_claim")
+        result = self.run_discovery()
+        self.assertEqual(result["stages"][0]["state"], "Completed")
+        self.assertEqual(result["stages"][0]["attempt_count"], 1)
+
+    def test_unexpected_claim_error_is_not_reported_as_lock_contention(self):
+        unexpected = sqlite3.OperationalError("synthetic schema error")
+        with patch("gtm_engine.workflow.execution._current_request", side_effect=unexpected):
+            with self.assertRaises(sqlite3.OperationalError) as error:
+                self.run_discovery()
+        self.assertIs(error.exception, unexpected)
+        self.assertEqual(get_workflow_status(self.db, self.plan["workflow_id"]), self.plan)
+
     def test_missing_project_evidence_stays_needs_review_and_blocks_qualification(self):
         discovery = self.run_discovery()
         company_id = discovery["stage_receipts"][0]["record_ids"][0]
