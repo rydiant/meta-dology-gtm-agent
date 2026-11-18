@@ -402,6 +402,35 @@ class CsvExportTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"previous complete export")
         self.assertEqual(list(self.out.glob("*.tmp")), [])
 
+    def test_late_publication_failure_leaves_an_independently_replaced_review_file(self):
+        import gtm_engine.export.service as service
+
+        export_csvs(db_path=self.db, output_dir=self.out)
+        review_file = self.out / "needs_review.csv"
+        attempt_file = self.out / "enrichment_attempts.csv"
+        old_review, old_attempts = review_file.read_bytes(), attempt_file.read_bytes()
+        self.company("Synthetic Export Review Company", qualification_status=None)
+        replace_file = service.os.replace
+        replaced = []
+
+        def fail_last_replace(source, target):
+            filename = Path(target).name
+            if filename == attempt_file.name:
+                raise OSError("synthetic late publication failure")
+            replace_file(source, target)
+            replaced.append(filename)
+
+        with patch.object(service.os, "replace", side_effect=fail_last_replace):
+            with self.assertRaisesRegex(OSError, "late publication failure"):
+                export_csvs(db_path=self.db, output_dir=self.out)
+
+        self.assertEqual(replaced, ["qualified_companies.csv", "verified_contacts.csv", "needs_review.csv"])
+        self.assertNotEqual(review_file.read_bytes(), old_review)
+        self.assertEqual(self.read_csv(review_file)[0]["company_name"], "Synthetic Export Review Company")
+        self.assertEqual(attempt_file.read_bytes(), old_attempts)
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), sorted(EXPORT_FILES))
+        self.assertEqual(export_csvs(db_path=self.db, output_dir=self.out).row_counts["needs_review.csv"], 1)
+
     def test_in_repository_output_cannot_escape_ignored_exports_directory(self):
         forbidden = Path(__file__).resolve().parents[1] / "docs" / "should-not-create"
         with self.assertRaises(ValueError):

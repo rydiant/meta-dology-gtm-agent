@@ -140,6 +140,8 @@ class DownstreamIntegrationTests(unittest.TestCase):
                 op = operations[-1]
                 ledger.start(op)
                 response = self.response
+                if isinstance(response, Exception):
+                    raise response
                 ledger.record_result(op)
                 if response.actual_cost_usd is None:
                     ledger.mark_uncertain(op)
@@ -272,9 +274,10 @@ class DownstreamIntegrationTests(unittest.TestCase):
             self.assertIn("EMAIL_IDENTITY_UNAPPROVED", {i.code for i in contacts[0].issues})
             unrelated = create_company("Unrelated Fictional Company", db_path=self.db)
             output = self.service.export(output_dir=self.db.parent / "synthetic-output")
-            self.assertEqual(set(output.row_counts), {"qualified_companies.csv", "verified_contacts.csv",
-                                                       "needs_review.csv", "enrichment_attempts.csv"})
-            self.assertEqual(output.row_counts["verified_contacts.csv"], 0)
+            self.assertEqual(output.row_counts, {
+                "qualified_companies.csv": 0, "verified_contacts.csv": 0,
+                "needs_review.csv": 3, "enrichment_attempts.csv": 0,
+            })
             for filename, headers in EXPORT_FILES.items():
                 with (output.output_dir / filename).open(encoding="utf-8-sig", newline="") as handle:
                     self.assertEqual(next(csv.reader(handle)), list(headers))
@@ -290,6 +293,7 @@ class DownstreamIntegrationTests(unittest.TestCase):
             execute_workflow_stage(self.db, self.workflow, StageId.CONTACT_DISCOVERY)
         with connect_database(self.db) as connection:
             self.assertIsNone(connection.execute("SELECT email_address FROM contacts WHERE id=?", (contact,)).fetchone()[0])
+            self.assertEqual(connection.execute("SELECT count(*) FROM email_enrichment_attempts").fetchone()[0], 2)
             states = connection.execute(
                 "SELECT operation,state,actual_microusd FROM workflow_simulated_provider_operations ORDER BY created_at",
             ).fetchall()
@@ -366,6 +370,36 @@ class DownstreamIntegrationTests(unittest.TestCase):
             self.assertEqual(connection.execute(
                 "SELECT state FROM workflow_simulated_provider_operations WHERE operation='email_verification'",
             ).fetchone()[0], "Planned")
+
+    def test_provider_timeout_keeps_unknown_budget_hold_across_service_restart(self):
+        self._approve("synthetic-approval")
+        self._configure_budget(cap=10_000)
+        fallback = email_result(None, status="no_result")
+        outcomes = [TimeoutError("synthetic provider interruption"), fallback, fallback]
+        with ExitStack() as stack:
+            self._allow_synthetic_contacts(stack)
+            contact = self._owned_contact()
+            result = self._enrich(contact, outcomes)
+            self.assertEqual(result["providers_used"], ["findymail"])
+            self.assertEqual(result["stop_reason"], "timeout_cost_unreconciled")
+            self.assertIsNone(result["attempts"][0]["actual_cost_usd"])
+            self.assertEqual(result["candidates"], [])
+            with connect_database(self.db) as connection:
+                op = connection.execute("SELECT id FROM workflow_simulated_provider_operations").fetchone()[0]
+            self.billing = SimulatedWorkflowBudget(self.db, self.workflow)
+            self.assertEqual(self.billing.status(op)["state"], "Invocation started")
+            self.billing.mark_uncertain(op)
+            self.assertFalse(self.billing.reconcile(op))
+            self.assertIsNone(self.billing.status(op)["actual_microusd"])
+            self.assertEqual(self.billing.status(op)["reserved_microusd"], 10_000)
+            verification = self.billing.plan(
+                StageId.EMAIL_VERIFICATION, contact, "millionverifier",
+                input_fingerprint("millionverifier", "synthetic-verify", {"fixture": "separate-lookup"}),
+            )
+            with self.assertRaises(WorkflowPersistenceError) as blocked:
+                self.billing.reserve(verification)
+            self.assertEqual(blocked.exception.code, "simulation_budget_exhausted")
+            self.assertEqual(self._enrich(contact, outcomes)["provider_invocations"], 0)
 
 
 class SimulatedBudgetTests(unittest.TestCase):

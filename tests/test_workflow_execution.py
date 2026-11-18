@@ -41,7 +41,7 @@ class OfflineStageExecutionTests(unittest.TestCase):
         self.db = Path(self.temp_dir.name) / "synthetic.db"
         initialize_database(self.db)
         self.plan = persist_workflow_plan(
-            self.db, make_workflow_request(geography="Texas", target_company_count=2)
+            self.db, make_workflow_request(geography="Texas", target_company_count=5)
         )
 
     def tearDown(self) -> None:
@@ -61,15 +61,20 @@ class OfflineStageExecutionTests(unittest.TestCase):
             ),
         )
 
-    def verified_project(self, company_id: str, company_name: str, *, complete: bool = True) -> dict:
-        metadata = {"amount": 20_000_000, "currency": "USD", "value_type": "total_project_cost"}
+    def verified_project(self, company_id: str, company_name: str, *, complete: bool = True,
+                         value_usd: int | None = 20_000_000) -> dict:
+        metadata = ({"amount": value_usd, "currency": "USD", "value_type": "total_project_cost"}
+                    if value_usd is not None else None)
+        claim = f"{company_name} is directly developing Synthetic River Residences in Austin, TX; the project is active and in planning"
+        if value_usd is not None:
+            claim += f" with a total project cost of USD {value_usd:,}"
         return {
             "project_name": "Synthetic River Residences" if complete else None,
             "project_location": "Austin, TX" if complete else None,
             "project_type": "Multifamily" if complete else None,
             "project_stage": "Planning" if complete else None,
             "project_status": "Active" if complete else None,
-            "project_value_usd": 20_000_000 if complete else None,
+            "project_value_usd": value_usd if complete else None,
             "development_involvement": "Direct developer" if complete else None,
             "developer_company_id": company_id,
             "developer_company_name": company_name,
@@ -81,20 +86,20 @@ class OfflineStageExecutionTests(unittest.TestCase):
                 "source_title": "Synthetic project report",
                 "published_at": "2026-01-01",
                 "accessed_at": STAMP,
-                "claim_supported": f"{company_name} is directly developing Synthetic River Residences in Austin, TX; the project is active and in planning with a total project cost of USD 20,000,000.",
+                "claim_supported": claim + ".",
                 "reported_project_stage": "Planning" if complete else None,
                 "reported_value_metadata": metadata if complete else None,
             }] if complete else [],
         }
 
-    def run_discovery(self) -> dict:
+    def run_discovery(self, records: list[PilotRecord] | None = None) -> dict:
         return execute_workflow_stage(
             self.db, self.plan["workflow_id"], StageId.COMPANY_DISCOVERY,
-            discovery_records=[self.company_record()],
+            discovery_records=[self.company_record()] if records is None else records,
         )
 
-    def run_through_qualification(self):
-        discovery = self.run_discovery()
+    def run_through_qualification(self, record: PilotRecord | None = None, *, value_usd: int | None = 20_000_000):
+        discovery = self.run_discovery([record] if record is not None else None)
         self.assertEqual(discovery["stages"][0]["state"], "Completed")
         company_id = discovery["stage_receipts"][0]["record_ids"][0]
         with connect_database(self.db) as connection:
@@ -102,7 +107,7 @@ class OfflineStageExecutionTests(unittest.TestCase):
         company_name = company["company_name"]
         research = execute_workflow_stage(
             self.db, self.plan["workflow_id"], StageId.PROJECT_RESEARCH,
-            project_records_by_company={company_id: [self.verified_project(company_id, company_name)]},
+            project_records_by_company={company_id: [self.verified_project(company_id, company_name, value_usd=value_usd)]},
         )
         self.assertEqual(research["stages"][1]["state"], "Completed")
         project_id = research["stage_receipts"][1]["record_ids"][0]
@@ -118,16 +123,32 @@ class OfflineStageExecutionTests(unittest.TestCase):
             {"fact": "direct_development_involvement", "entity_id": project_id, "evidence_id": evidence_id, "reviewed": True, "value": "direct"},
             {"fact": "project_stage", "entity_id": project_id, "evidence_id": evidence_id, "reviewed": True, "value": "Planning", "current": True},
             {"fact": "project_current_status", "entity_id": project_id, "evidence_id": evidence_id, "reviewed": True, "value": True, "current": True},
-            {"fact": "project_total_development_value_usd", "entity_id": project_id, "evidence_id": evidence_id, "reviewed": True, "value": 20_000_000, "value_type": "total_project_cost", "currency": "USD"},
         ]
+        if value_usd is not None:
+            facts.append({
+                "fact": "project_total_development_value_usd", "entity_id": project_id, "evidence_id": evidence_id,
+                "reviewed": True, "value": value_usd, "value_type": "total_project_cost", "currency": "USD",
+            })
         qualification = execute_workflow_stage(
             self.db, self.plan["workflow_id"], StageId.ICP_QUALIFICATION,
             qualification_facts_by_company={company_id: facts},
         )
         return qualification, company_id, facts
 
+    def five_company_records(self) -> tuple[PilotRecord, ...]:
+        complete = self.company_record()
+        missing_value = replace(self.company_record("Synthetic Panhandle Development"),
+                                company_website="https://panhandle.example.test")
+        conflicting = replace(self.company_record("Synthetic Juniper Development"),
+                              company_website="https://juniper.example.test")
+        outside = replace(self.company_record("Synthetic Mesa Development"), company_location="Denver, CO",
+                          company_website="https://mesa.example.test")
+        duplicate = replace(complete, company_name="Synthetic Development Co Alias",
+                            confirmed_duplicate_of=complete.company_name)
+        return complete, missing_value, conflicting, outside, duplicate
+
     def test_discovery_research_and_provisional_qualification_use_real_service_contracts(self):
-        qualification, company_id, _ = self.run_through_qualification()
+        qualification, company_id, facts = self.run_through_qualification()
         self.assertEqual(qualification["stages"][2]["state"], "Completed", qualification["stage_receipts"][2]["outcome"])
         result = qualification["stage_receipts"][2]["outcome"]["results"][0]
         self.assertEqual(result["provisional_rule_outcome"], "Qualified")
@@ -136,9 +157,127 @@ class OfflineStageExecutionTests(unittest.TestCase):
         self.assertFalse(can_discover_contacts(company_id, db_path=self.db))
         self.assertEqual(qualification["state"], "Needs Review")
         self.assertTrue(all(s["state"] == "Pending" for s in qualification["stages"][3:]))
-        self.assertFalse(qualification["stage_receipts"][0]["outcome"]["source_urls_fetched"])
+        receipts = qualification["stage_receipts"]
+        self.assertEqual([row["stage_id"] for row in receipts],
+                         ["company_discovery", "project_research", "icp_qualification"])
+        self.assertEqual(get_workflow_status(self.db, self.plan["workflow_id"]), qualification)
+        for receipt, checkpoint in zip(receipts, qualification["stages"][:3], strict=True):
+            self.assertEqual(receipt["outcome_status"], "Completed")
+            self.assertEqual(receipt["snapshot_fingerprint"], checkpoint["checkpoint"]["snapshot_fingerprint"])
+            self.assertFalse(receipt["outcome"]["source_urls_fetched"])
+        with self.assertRaises(WorkflowPersistenceError) as blocked:
+            execute_workflow_stage(self.db, self.plan["workflow_id"], StageId.HUMAN_APPROVAL)
+        self.assertEqual(blocked.exception.code, "stage_not_supported")
         with connect_database(self.db) as connection:
             self.assertIsNone(connection.execute("SELECT qualification_status FROM companies WHERE id=?", (company_id,)).fetchone()[0])
+            project = connection.execute("SELECT id, company_id FROM projects").fetchone()
+            self.assertEqual((project["id"], project["company_id"]), (receipts[1]["record_ids"][0], company_id))
+            sources = connection.execute(
+                "SELECT id, company_id, project_id, source_url FROM source_evidence ORDER BY id"
+            ).fetchall()
+            self.assertEqual({row["company_id"] for row in sources}, {company_id})
+            project_sources = [row for row in sources if row["project_id"] is not None]
+            self.assertEqual([(row["project_id"], row["source_url"]) for row in project_sources],
+                             [(project["id"], "https://source.example.test/synthetic-river")])
+            self.assertEqual([row["id"] for row in project_sources], receipts[1]["evidence_ids"])
+            self.assertEqual({row["id"] for row in sources if row["project_id"] is None}, set(receipts[0]["evidence_ids"]))
+            self.assertEqual({fact["evidence_id"] for fact in facts}, set(receipts[2]["evidence_ids"]))
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_five_company_batch_stops_at_discovery_review_without_promoting_any_company(self):
+        complete, missing_value, conflicting, outside, duplicate = self.five_company_records()
+        result = self.run_discovery([complete, missing_value, conflicting, outside, duplicate])
+        self.assertEqual(result["state"], "Needs Review")
+        self.assertEqual(result["stages"][0]["state"], "Needs Review")
+        self.assertTrue(all(stage["state"] == "Pending" for stage in result["stages"][1:]))
+        (receipt,) = result["stage_receipts"]
+        self.assertEqual(receipt["outcome_status"], "Needs Review")
+        self.assertEqual((receipt["outcome"]["candidate_count"], receipt["outcome"]["review_count"],
+                          receipt["outcome"]["duplicate_count"], receipt["outcome"]["saved_count"]), (3, 1, 1, 4))
+        with connect_database(self.db) as connection:
+            companies = connection.execute("SELECT id, company_name, business_classification, qualification_status FROM companies").fetchall()
+            self.assertEqual({row["company_name"]: row["business_classification"] for row in companies}, {
+                complete.company_name: "discovery_candidate", missing_value.company_name: "discovery_candidate",
+                conflicting.company_name: "discovery_candidate", outside.company_name: "discovery_needs_review",
+            })
+            self.assertTrue(all(row["qualification_status"] is None for row in companies))
+            self.assertEqual(set(receipt["record_ids"]), {row["id"] for row in companies})
+            self.assertEqual(connection.execute("SELECT count(*) FROM source_evidence").fetchone()[0], 16)
+            self.assertEqual(connection.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        with self.assertRaises(WorkflowPersistenceError) as blocked:
+            execute_workflow_stage(self.db, self.plan["workflow_id"], StageId.PROJECT_RESEARCH, project_records_by_company={})
+        self.assertEqual(blocked.exception.code, "workflow_not_executable")
+
+    def test_missing_documented_value_stays_null_and_blocks_qualification(self):
+        _, record, _, _, _ = self.five_company_records()
+        result, company_id, _ = self.run_through_qualification(record, value_usd=None)
+        self.assertEqual([stage["state"] for stage in result["stages"][:3]],
+                         ["Completed", "Completed", "Needs Review"])
+        assessment = result["stage_receipts"][2]["outcome"]["results"][0]
+        self.assertEqual(assessment["provisional_rule_outcome"], "Needs Review")
+        self.assertTrue(any("documented development or total project cost" in reason
+                            for reason in assessment["missing_information"]))
+        self.assertTrue(all(stage["state"] == "Pending" for stage in result["stages"][3:]))
+        with connect_database(self.db) as connection:
+            project = connection.execute("SELECT project_value_usd FROM projects WHERE company_id=?", (company_id,)).fetchone()
+            self.assertIsNone(project["project_value_usd"])
+            self.assertIsNone(connection.execute("SELECT qualification_status FROM companies WHERE id=?", (company_id,)).fetchone()[0])
+
+    def test_documented_value_below_threshold_does_not_qualify_company(self):
+        _, record, _, _, _ = self.five_company_records()
+        result, company_id, _ = self.run_through_qualification(record, value_usd=4_000_000)
+        self.assertEqual(result["stages"][2]["state"], "Needs Review")
+        self.assertEqual(result["state"], "Needs Review")
+        assessment = result["stage_receipts"][2]["outcome"]["results"][0]
+        self.assertEqual(assessment["provisional_rule_outcome"], "Needs Review")
+        self.assertEqual(assessment["qualifying_project_ids"], [])
+        self.assertTrue(all(stage["state"] == "Pending" for stage in result["stages"][3:]))
+        with connect_database(self.db) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT project_value_usd FROM projects WHERE company_id=?", (company_id,),
+            ).fetchone()[0], 4_000_000)
+            self.assertIsNone(connection.execute("SELECT qualification_status FROM companies WHERE id=?", (company_id,)).fetchone()[0])
+
+    def test_conflicting_source_reports_hold_research_and_preserve_only_supported_project(self):
+        complete, _, conflicting, _, _ = self.five_company_records()
+        discovery = self.run_discovery([complete, conflicting])
+        self.assertEqual(discovery["stages"][0]["state"], "Completed")
+        complete_id, conflicting_id = discovery["stage_receipts"][0]["record_ids"]
+        supported = self.verified_project(complete_id, complete.company_name)
+        disputed = self.verified_project(conflicting_id, conflicting.company_name)
+        disputed["evidence"].append({
+            **disputed["evidence"][0],
+            "source_url": "https://source.example.test/synthetic-river-alternate",
+            "claim_supported": f"{conflicting.company_name} reports Synthetic River Residences in construction.",
+            "reported_project_stage": "Construction",
+        })
+        result = execute_workflow_stage(
+            self.db, self.plan["workflow_id"], StageId.PROJECT_RESEARCH,
+            project_records_by_company={complete_id: [supported], conflicting_id: [disputed]},
+        )
+        self.assertEqual(result["stages"][1]["state"], "Needs Review")
+        self.assertTrue(all(stage["state"] == "Pending" for stage in result["stages"][2:]))
+        self.assertEqual(result["stage_receipts"][1]["outcome"]["review_count"], 1)
+        with connect_database(self.db) as connection:
+            self.assertEqual([row[0] for row in connection.execute("SELECT company_id FROM projects")], [complete_id])
+            self.assertEqual([row[0] for row in connection.execute(
+                "SELECT company_id FROM source_evidence WHERE project_id IS NOT NULL"
+            )], [complete_id])
+        with self.assertRaises(WorkflowPersistenceError) as blocked:
+            execute_workflow_stage(self.db, self.plan["workflow_id"], StageId.ICP_QUALIFICATION,
+                                    qualification_facts_by_company={})
+        self.assertEqual(blocked.exception.code, "workflow_not_executable")
+
+    def test_invalid_request_before_claim_leaves_plan_untouched(self):
+        with self.assertRaises(WorkflowPersistenceError) as error:
+            execute_workflow_stage(self.db, self.plan["workflow_id"], StageId.COMPANY_DISCOVERY)
+        self.assertEqual(error.exception.code, "invalid_stage_inputs")
+        self.assertEqual(get_workflow_status(self.db, self.plan["workflow_id"]), self.plan)
+        with connect_database(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 0)
+        self.assertEqual(self.run_discovery()["stages"][0]["state"], "Completed")
 
     def test_missing_project_evidence_stays_needs_review_and_blocks_qualification(self):
         discovery = self.run_discovery()
@@ -277,6 +416,15 @@ with patch("gtm_engine.workflow.execution._make_receipt", side_effect=interrupt)
                 BEGIN SELECT RAISE(ABORT,'fixture'); END""")
         with self.assertRaises(WorkflowPersistenceError):
             self.run_discovery()
+        self.assert_unfinished()
+
+    def test_receipt_insert_failure_rolls_back_company_and_evidence(self):
+        with connect_database(self.db) as connection:
+            connection.execute("""CREATE TRIGGER interrupt_receipt BEFORE INSERT ON workflow_stage_execution_receipts
+                BEGIN SELECT RAISE(ABORT, 'synthetic receipt write failure'); END""")
+        with self.assertRaises(WorkflowPersistenceError) as error:
+            self.run_discovery()
+        self.assertEqual(error.exception.code, "stage_execution_interrupted")
         self.assert_unfinished()
 
     def test_response_lost_after_commit_is_safe_to_read_back(self):
