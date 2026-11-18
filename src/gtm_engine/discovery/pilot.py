@@ -6,6 +6,8 @@ reviewed evidence; raw provider search hits cannot be promoted automatically.
 
 from __future__ import annotations
 
+import sqlite3
+
 import unicodedata
 import uuid
 import re
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlsplit
 
-from ..database import connect_database, initialize_database
+from ..database import service_connection, initialize_database
 from ..repository import utc_timestamp
 
 REQUIRED_CANDIDATE_EVIDENCE = {
@@ -243,19 +245,19 @@ def build_pilot_report(
 MappingLike = dict[str, Any]
 
 
-def persist_pilot_report(report: PilotReport, db_path: str | Path) -> dict[str, Any]:
+def persist_pilot_report(report: PilotReport, db_path: str | Path, *, _transaction: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Atomically save candidates and named review records to an isolated DB.
 
     Confirmed duplicates are intentionally not inserted as companies. Review
     identities that collide with existing records are also left out of the
     company table rather than being merged without legal-entity confirmation.
     """
-    initialize_database(db_path)
+    if _transaction is None:
+        initialize_database(db_path)
     saved: list[dict[str, Any]] = []
     skipped_reviews: list[dict[str, Any]] = []
     timestamp = utc_timestamp()
-    with connect_database(db_path) as connection:
-        connection.execute("BEGIN IMMEDIATE")
+    with service_connection(db_path, _transaction, write=True) as connection:
         entries = [(item, "discovery_candidate") for item in report.candidates]
         entries.extend((item, "discovery_needs_review") for item in report.needs_review)
         batch_names: set[str] = set()
@@ -329,8 +331,8 @@ def persist_pilot_report(report: PilotReport, db_path: str | Path) -> dict[str, 
             batch_names.add(normalized_name)
             if domain is not None:
                 batch_domains.add(domain)
-    # Read-back through a separate connection verifies commit durability.
-    with connect_database(db_path) as connection:
+    # Standalone calls read back after commit. A workflow reads its own pending writes.
+    with service_connection(db_path, _transaction) as connection:
         for item in saved:
             count = connection.execute(
                 "SELECT COUNT(*) FROM source_evidence WHERE company_id = ?", (item["company_id"],)

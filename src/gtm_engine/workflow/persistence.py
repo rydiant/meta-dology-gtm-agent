@@ -56,7 +56,7 @@ def _database_file(path: str | Path) -> Path:
     if not resolved.is_file():
         raise WorkflowPersistenceError("database_unavailable", "The specified workflow database is not a file.")
     pilot_path = (REPOSITORY_ROOT / "data" / "company_discovery_pilot.db").resolve()
-    if resolved == pilot_path:
+    if resolved == pilot_path or (pilot_path.exists() and resolved.samefile(pilot_path)):
         raise WorkflowPersistenceError("protected_database", "Workflow persistence is prohibited on the populated pilot database.")
     return resolved
 
@@ -65,7 +65,7 @@ def _connect_existing(path: str | Path) -> sqlite3.Connection:
     resolved = _database_file(path)
     connection: sqlite3.Connection | None = None
     try:
-        connection = sqlite3.connect(resolved, timeout=5.0, isolation_level=None)
+        connection = sqlite3.connect(resolved.as_uri() + "?mode=rw", uri=True, timeout=5.0, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
@@ -76,6 +76,8 @@ def _connect_existing(path: str | Path) -> sqlite3.Connection:
                 "schema_version_mismatch",
                 f"Workflow persistence requires schema version {SCHEMA_VERSION}; the selected database must be migrated separately.",
             )
+        if connection.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='workflow_stage_receipt_writer'").fetchone() is None:
+            raise WorkflowPersistenceError("schema_version_mismatch", "This database lacks the reviewed v7 receipt guard.")
         return connection
     except WorkflowPersistenceError:
         if connection is not None:
@@ -252,7 +254,53 @@ def persist_workflow_plan(
         connection.close()
 
 
-def _load_locked(connection: sqlite3.Connection, workflow_id: str) -> tuple[sqlite3.Row, sqlite3.Row, list[sqlite3.Row]]:
+def _snapshot_ids(connection, stage_id, company_ids):
+    """Discovery owns company-level sources. Later stages also depend on project membership."""
+    ids = _canonical_json(company_ids)
+    scope = "company_id IN (SELECT value FROM json_each(?))"
+    if stage_id == StageId.COMPANY_DISCOVERY.value:
+        projects = []
+        scope += " AND project_id IS NULL"
+    else:
+        projects = [row[0] for row in connection.execute(f"SELECT id FROM projects WHERE {scope} ORDER BY id", (ids,))]
+    evidence = [row[0] for row in connection.execute(f"SELECT id FROM source_evidence WHERE {scope} ORDER BY id", (ids,))]
+    return projects, evidence
+
+
+def _snapshot_fingerprint(
+    connection: sqlite3.Connection,
+    company_ids: list[str],
+    project_ids: list[str],
+    evidence_ids: list[str],
+) -> str:
+    """Fingerprint exact persisted company/project/evidence rows for a receipt."""
+    groups: list[tuple[str, list[str]]] = [
+        ("companies", company_ids), ("projects", project_ids), ("source_evidence", evidence_ids),
+    ]
+    snapshot: dict[str, list[dict[str, Any]]] = {}
+    for table, ids in groups:
+        if not isinstance(ids, list) or any(not isinstance(item, str) or not item for item in ids):
+            raise WorkflowPersistenceError("invalid_stage_receipt", "Stage receipt references are invalid.")
+        if len(set(ids)) != len(ids):
+            raise WorkflowPersistenceError("invalid_stage_receipt", "Stage receipt references contain duplicates.")
+        rows: list[dict[str, Any]] = []
+        for record_id in sorted(ids):
+            row = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (record_id,)).fetchone()
+            if row is None:
+                raise WorkflowPersistenceError("stale_stage_snapshot", "A stage result record is no longer available.")
+            rows.append(dict(row))
+        snapshot[table] = rows
+    companies = set(company_ids)
+    projects = {row["id"]: row for row in snapshot["projects"]}
+    if any(row["company_id"] not in companies for row in projects.values()):
+        raise WorkflowPersistenceError("invalid_stage_receipt", "A project receipt crosses the company boundary.")
+    if any(row["company_id"] not in companies or (row["project_id"] and row["project_id"] not in projects)
+           for row in snapshot["source_evidence"]):
+        raise WorkflowPersistenceError("invalid_stage_receipt", "Evidence receipt references do not match the company/project snapshot.")
+    return hashlib.sha256(_canonical_json(snapshot).encode("utf-8")).hexdigest()
+
+
+def _load_locked(connection: sqlite3.Connection, workflow_id: str, *, check_sources: bool = True) -> tuple[sqlite3.Row, sqlite3.Row, list[sqlite3.Row]]:
     run = connection.execute("SELECT * FROM workflow_runs WHERE id = ?", (workflow_id,)).fetchone()
     orchestration = connection.execute(
         "SELECT * FROM workflow_orchestration WHERE workflow_run_id = ?", (workflow_id,)
@@ -267,6 +315,12 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str) -> tuple[sqli
         "SELECT * FROM workflow_stage_checkpoints WHERE workflow_run_id = ? ORDER BY stage_order",
         (workflow_id,),
     ).fetchall()
+    receipts = {
+        row["stage_id"]: row for row in connection.execute(
+            "SELECT * FROM workflow_stage_execution_receipts WHERE workflow_run_id = ?",
+            (workflow_id,),
+        ).fetchall()
+    }
     if [row["stage_id"] for row in stages] != [stage.value for stage in STAGE_ORDER]:
         raise WorkflowPersistenceError("corrupt_checkpoint", "Workflow stage checkpoint list is incomplete or out of order.")
     try:
@@ -275,6 +329,7 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str) -> tuple[sqli
         if (not isinstance(plan, dict) or plan.get("workflow_id") != workflow_id
                 or plan.get("plan_fingerprint") != orchestration["plan_fingerprint"]
                 or not isinstance(request_data, dict)
+                or orchestration["plan_fingerprint"] != _plan_fingerprint(request_data, orchestration["rules_fingerprint"])
                 or plan.get("request") != request_data
                 or plan.get("rules_fingerprint") != orchestration["rules_fingerprint"]
                 or plan.get("rules_config_path") != orchestration["rules_config_path"]
@@ -287,12 +342,55 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str) -> tuple[sqli
             checkpoint = json.loads(row["checkpoint_json"])
             expected_dependencies = [item.value for item in STAGE_DEPENDENCIES[STAGE_ORDER[order]]]
             if (not isinstance(checkpoint, dict)
-                    or checkpoint.get("plan_fingerprint") != orchestration["plan_fingerprint"]
-                    or checkpoint.get("execution_performed") is not False
-                    or checkpoint.get("kind") not in {"planned_input", "validated_plan_input"}
-                    or checkpoint.get("dependencies") != expected_dependencies
                     or row["stage_order"] != order):
                 raise ValueError("invalid stage checkpoint")
+            if checkpoint.get("kind") in {"planned_input", "validated_plan_input"}:
+                if (checkpoint.get("plan_fingerprint") != orchestration["plan_fingerprint"]
+                        or checkpoint.get("execution_performed") is not False
+                        or checkpoint.get("dependencies") != expected_dependencies
+                        or row["stage_status"] not in {"Pending", "Processing", "Needs Review", "Failed"}
+                        or row["stage_id"] in receipts):
+                    raise ValueError("invalid plan checkpoint")
+            elif checkpoint.get("kind") == "service_result":
+                receipt = receipts.get(row["stage_id"])
+                if (receipt is None or checkpoint.get("plan_fingerprint") != orchestration["plan_fingerprint"]
+                        or checkpoint.get("execution_performed") is not True
+                        or checkpoint.get("dependencies") != expected_dependencies
+                        or checkpoint.get("snapshot_fingerprint") != receipt["snapshot_fingerprint"]
+                        or checkpoint.get("outcome_status") != receipt["outcome_status"]
+                        or row["stage_status"] != receipt["outcome_status"]):
+                    raise ValueError("service result does not match its immutable receipt")
+                outcome = json.loads(receipt["outcome_json"])
+                record_ids = json.loads(receipt["record_ids_json"])
+                evidence_ids = json.loads(receipt["evidence_ids_json"])
+                company_ids = json.loads(receipt["snapshot_company_ids_json"])
+                project_ids = json.loads(receipt["snapshot_project_ids_json"])
+                snapshot_evidence_ids = json.loads(receipt["snapshot_evidence_ids_json"])
+                if check_sources and (project_ids, snapshot_evidence_ids) != _snapshot_ids(connection, row["stage_id"], company_ids):
+                    raise ValueError("snapshot membership changed")
+                if not set(evidence_ids).issubset(snapshot_evidence_ids):
+                    raise ValueError("result evidence missing")
+                if row["stage_id"] == "project_research":
+                    if not set(record_ids).issubset(project_ids):
+                        raise ValueError("result project missing")
+                elif record_ids != company_ids:
+                    raise ValueError("result company mismatch")
+                current_snapshot = _snapshot_fingerprint(
+                    connection, company_ids, project_ids, snapshot_evidence_ids
+                ) if check_sources else receipt["snapshot_fingerprint"]
+                if (not isinstance(outcome, dict) or outcome.get("stage_id") != row["stage_id"]
+                        or outcome.get("service_name") != receipt["service_name"]
+                        or outcome.get("record_ids") != record_ids
+                        or outcome.get("evidence_ids") != evidence_ids
+                        or outcome.get("snapshot_fingerprint") != receipt["snapshot_fingerprint"]
+                        or outcome.get("snapshot_company_ids") != company_ids
+                        or outcome.get("snapshot_project_ids") != project_ids
+                        or outcome.get("snapshot_evidence_ids") != snapshot_evidence_ids
+                        or current_snapshot != receipt["snapshot_fingerprint"]
+                        or (receipt["outcome_status"] == "Completed" and (not record_ids or not evidence_ids))):
+                    raise ValueError("invalid service receipt payload")
+            else:
+                raise ValueError("unknown checkpoint kind")
             _safe_error(row["error_json"])
         _safe_error(orchestration["error_json"])
     except (TypeError, ValueError, json.JSONDecodeError) as error:
@@ -318,7 +416,10 @@ def get_workflow_status(database_path: str | Path, workflow_id: str) -> dict[str
             "workflow_name": run["workflow_name"],
             "company_id": run["company_id"],
             "persisted": True,
-            "execution_performed": False,
+            "execution_performed": bool(connection.execute(
+                "SELECT 1 FROM workflow_stage_execution_receipts WHERE workflow_run_id = ? LIMIT 1",
+                (normalized_id,),
+            ).fetchone()),
             "request": json.loads(orchestration["request_json"]),
             "rules_config_path": orchestration["rules_config_path"],
             "rules_fingerprint": orchestration["rules_fingerprint"],
@@ -338,6 +439,17 @@ def get_workflow_status(database_path: str | Path, workflow_id: str) -> dict[str
                  "checkpoint": json.loads(row["checkpoint_json"]),
                  "error": _safe_error(row["error_json"])}
                 for row in stages
+            ],
+            "stage_receipts": [
+                {"stage_id": row["stage_id"], "outcome_status": row["outcome_status"],
+                 "service_name": row["service_name"], "record_ids": json.loads(row["record_ids_json"]),
+                 "evidence_ids": json.loads(row["evidence_ids_json"]),
+                 "snapshot_fingerprint": row["snapshot_fingerprint"],
+                 "outcome": json.loads(row["outcome_json"]), "created_at": row["created_at"]}
+                for row in connection.execute(
+                    "SELECT * FROM workflow_stage_execution_receipts WHERE workflow_run_id = ? ORDER BY rowid",
+                    (normalized_id,),
+                ).fetchall()
             ],
         }
         connection.commit()
@@ -443,18 +555,22 @@ def resume_workflow(database_path: str | Path, workflow_id: str) -> dict[str, An
 
         processing = [row["stage_id"] for row in stages if row["stage_status"] == "Processing"]
         completed = [row["stage_id"] for row in stages if row["stage_status"] == "Completed"]
+        untrusted_completed = [stage_id for stage_id in completed if not connection.execute(
+            "SELECT 1 FROM workflow_stage_execution_receipts WHERE workflow_run_id = ? AND stage_id = ? AND outcome_status = 'Completed'",
+            (normalized_id, stage_id),
+        ).fetchone()]
         review_or_failed = [row["stage_id"] for row in stages if row["stage_status"] in {"Needs Review", "Failed"}]
-        if processing or completed or review_or_failed:
+        if processing or untrusted_completed or review_or_failed:
             code = (
                 "interrupted_processing_requires_reconciliation" if processing
-                else "untrusted_completion_checkpoint" if completed
+                else "untrusted_completion_checkpoint" if untrusted_completed
                 else "stage_requires_review"
             )
             message = ("An interrupted Processing stage needs explicit side-effect reconciliation; it was not retried."
                        if processing else
-                       "A Completed checkpoint has no trusted execution receipt and cannot authorize resume." if completed
+                       "A Completed checkpoint has no trusted execution receipt and cannot authorize resume." if untrusted_completed
                        else "A Failed or Needs Review stage requires manual review before any resume.")
-            error = {"code": code, "message": message, "stages": processing or completed or review_or_failed}
+            error = {"code": code, "message": message, "stages": processing or untrusted_completed or review_or_failed}
             now = _utc_now()
             connection.execute(
                 "UPDATE workflow_orchestration SET error_json = ?, updated_at = ? WHERE workflow_run_id = ?",
@@ -488,7 +604,7 @@ def resume_workflow(database_path: str | Path, workflow_id: str) -> dict[str, An
         result["resume"] = {
             "resumed": False,
             "code": "unsupported_resume_operation",
-            "message": "The checkpoint is valid, but no business-stage executor is enabled; no stage was re-run.",
+            "message": "The checkpoint is valid, but the next stage requires an explicit offline input bundle; no stage was re-run.",
         }
         return result
     except WorkflowPersistenceError:
@@ -508,12 +624,12 @@ def request_workflow_stop(database_path: str | Path, workflow_id: str) -> dict[s
     connection = _connect_existing(database_path)
     try:
         connection.execute("BEGIN IMMEDIATE")
-        run, orchestration, _stages = _load_locked(connection, normalized_id)
+        run, orchestration, _stages = _load_locked(connection, normalized_id, check_sources=False)
         if run["workflow_status"] == "Completed":
             raise WorkflowPersistenceError("workflow_terminal", "A completed workflow cannot be stopped or changed.")
         if orchestration["cancellation_requested"]:
             connection.commit()
-            result = get_workflow_status(database_path, normalized_id)
+            result = _stop_status(database_path, normalized_id)
             result["stop"] = {"requested": True, "already_requested": True}
             return result
         now = _utc_now()
@@ -530,7 +646,7 @@ def request_workflow_stop(database_path: str | Path, workflow_id: str) -> dict[s
             ("Cooperative cancellation requested; no new stage work may start.", _canonical_json(plan), now, normalized_id),
         )
         connection.commit()
-        result = get_workflow_status(database_path, normalized_id)
+        result = _stop_status(database_path, normalized_id)
         result["stop"] = {"requested": True, "already_requested": False}
         return result
     except WorkflowPersistenceError:
@@ -542,3 +658,13 @@ def request_workflow_stop(database_path: str | Path, workflow_id: str) -> dict[s
         raise WorkflowPersistenceError(code, "The stop request could not be recorded safely.") from error
     finally:
         connection.close()
+
+
+def _stop_status(database_path, workflow_id):
+    try:
+        return get_workflow_status(database_path, workflow_id)
+    except WorkflowPersistenceError as error:
+        if error.code not in {"stale_stage_snapshot", "invalid_stage_receipt", "corrupt_checkpoint"}:
+            raise
+        return {"workflow_id": workflow_id, "state": "Cancelled", "cancellation_requested": True,
+                "error": {"code": error.code, "message": "Stored evidence requires reconciliation."}}

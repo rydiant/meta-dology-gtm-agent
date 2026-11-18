@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import uuid
 from pathlib import Path
 from typing import Any
 
-from ..database import connect_database
+from ..database import service_connection
 from ..repository import utc_timestamp
 from .duplicates import normalize_project_key
 from .evidence import evidence_supports_project
@@ -19,7 +21,7 @@ class PersistenceRejected(ValueError):
     pass
 
 
-def persist_reviewed_projects(report: ProjectResearchReport, *, db_path: str | Path) -> dict[str, Any]:
+def persist_reviewed_projects(report: ProjectResearchReport, *, db_path: str | Path, _transaction: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Save only explicitly reviewed verified projects; never touches ICP fields.
 
     The existing schema has no structured research_status, source published_at,
@@ -30,8 +32,7 @@ def persist_reviewed_projects(report: ProjectResearchReport, *, db_path: str | P
     validate_research_input(report.request)
     timestamp = utc_timestamp()
     saved: list[dict[str, Any]] = []
-    with connect_database(db_path) as connection:
-        connection.execute("BEGIN IMMEDIATE")
+    with service_connection(db_path, _transaction, write=True) as connection:
         company_row = connection.execute("SELECT * FROM companies WHERE id = ?", (report.request.company_id,)).fetchone()
         if company_row is None:
             raise PersistenceRejected("The anchored company does not exist.")
@@ -94,8 +95,8 @@ def persist_reviewed_projects(report: ProjectResearchReport, *, db_path: str | P
             saved.append({"project_id": project_id, "project_name": record.project_name,
                           "evidence_count": len(record.evidence)})
             batch_names[key[0]] = key
-    # Verify durable rows through a new connection.
-    with connect_database(db_path) as connection:
+    # Standalone calls read back after commit. A workflow reads its own pending writes.
+    with service_connection(db_path, _transaction) as connection:
         for item in saved:
             project = connection.execute("SELECT * FROM projects WHERE id = ?", (item["project_id"],)).fetchone()
             evidence_count = connection.execute(

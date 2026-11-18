@@ -32,6 +32,7 @@ from .persistence import (
     resume_workflow,
     save_safe_checkpoint,
 )
+from .execution import execute_workflow_stage
 
 __all__ = [
     "ErrorCategory", "ExecutionMode", "ICPConfigurationReference", "ReviewRequiredResult",
@@ -41,4 +42,5 @@ __all__ = [
     "ALLOWED_TRANSITIONS", "transition_stage",
     "WorkflowPersistenceError", "persist_workflow_plan", "get_workflow_status",
     "save_safe_checkpoint", "resume_workflow", "request_workflow_stop",
+    "execute_workflow_stage",
 ]

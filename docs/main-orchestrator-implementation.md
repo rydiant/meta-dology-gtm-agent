@@ -1,43 +1,47 @@
-# Main GTM Orchestrator — Persistent Workflow Foundation
+# Main GTM Orchestrator — Offline stage execution
 
-## Scope and current boundary
+The CLI plans nine stages, persists plans on request, reports status, validates resume attempts and records cooperative stop requests. The Python API executes three offline stages on supplied business records. A workflow can start with a NULL company ID. The first company ID comes from the discovery service's insert.
 
-Phase 10.3 adds durable storage for explicitly persisted offline workflow plans, status inspection, safe checkpoint metadata, resume validation, and cooperative stop requests. It does **not** execute business stages, run providers, write company/project/contact records, finalize qualification, or create export-ready records. Production authorization remains deny-all.
+Workflow operations require an existing database with the reviewed v7 receipt guard. The executor rejects the populated pilot, missing files, older schemas and earlier experimental v7 databases without that guard. Preserve experimental databases separately for review.
 
-The existing `workflow_runs` table supports a null `company_id`, so a workflow may begin before a discovered company exists. The legacy `workflow_steps` table still requires a real company ID and is not used for campaign-level discovery. No fake or sentinel company IDs are created.
+## Services and provenance
 
-Dry-run planning remains in memory by default. Persistence occurs only through the separate `create-plan` command with an explicit database path. The populated pilot database is prohibited as a workflow store. Persistence commands require a database already at schema version 6 and never initialize or migrate it implicitly.
+Call `execute_workflow_stage(database_path, workflow_id, stage_id, ...)` once per stage. Each call accepts one input bundle.
 
-## Persistence architecture and migration
+| Stage | Input | Service and durable output |
+|---|---|---|
+| Company Discovery | `discovery_records` containing `PilotRecord` and `PilotEvidence` values | `build_pilot_report` classifies the supplied records. `persist_pilot_report` saves reviewed candidates and eligible review rows with their linked evidence. Confirmed duplicates are excluded. |
+| Project Research | `project_records_by_company` keyed by IDs from the discovery receipt | `research_projects` reads the company anchor and uses an internal provider that returns the supplied rows. `persist_reviewed_projects` saves reviewed, supported projects and evidence. Missing bundles, unreviewed records and conflicts hold the stage for review. Valid partial records remain traceable in its review receipt. |
+| Provisional ICP Qualification | `qualification_facts_by_company` keyed by discovered company ID | `evaluate_company` evaluates the current rules on saved evidence and the proposed facts. The receipt preserves each provisional outcome, assessment trust, missing information and supporting references. The company qualification field stays untouched. |
 
-Migration [`0006_workflow_persistence.sql`](../src/gtm_engine/migrations/0006_workflow_persistence.sql) is additive and backward compatible. It creates:
+The receipts identify caller-supplied source assertions, including their reported retrieval times. The executor fetches zero URLs and authenticates no reviewer. A source link or review Boolean cannot approve a company. Narrow geographic requests require the reported location to identify the state or region. State names and postal abbreviations are accepted. Ambiguous or unlabeled regions stay in review. Project categories are checked during research. Discovery's pilot record contains no structured project type.
 
-- `workflow_orchestration`: one-to-one with an existing `workflow_runs` record. It stores the validated request JSON, approved rules path and SHA-256 fingerprint, plan fingerprint, offline-only execution mode, optional unique idempotency key, cancellation flag, resume counters, safe error metadata, and UTC timestamps.
-- `workflow_stage_checkpoints`: nine workflow-scoped stage rows linked to the orchestration record, with stage order, state, attempt count, checkpoint JSON, safe error JSON, and UTC timestamps. It has no company ID and does not weaken any company/project/contact foreign key.
+## Persistence, cancellation and recovery
 
-The migration does not rewrite or delete `workflow_runs`, `workflow_steps`, evidence, qualification, enrichment, verification, or QA records. It advances the schema to version 6. Initialization is transactional; migration tests cover v1→v6 and v5→v6 using temporary databases, repeat initialization, and rollback after an intentionally incomplete v6 migration. The populated pilot database is not migrated.
+Schema v6 provides `workflow_orchestration` and nine ordered `workflow_stage_checkpoints` per run. Optional plan idempotency keys bind a repeated submission to the same request and rules. Unkeyed submissions create distinct plans. Legacy company-scoped workflow steps have their own recovery protocol.
 
-Workflow creation uses `BEGIN IMMEDIATE`, inserts the run, orchestration record, and all Pending stage rows atomically. The idempotency key is optional. Reuse with the same request returns the existing plan; reuse with different request or rules fingerprints is rejected. SQLite uniqueness and the write lock protect concurrent duplicate submissions. A database busy/lock error is returned as a structured safe error; no automatic database retry is attempted.
+[Migration v7](../src/gtm_engine/migrations/0007_trusted_stage_receipts.sql) adds one immutable execution receipt per workflow and supported stage. The worker uses two transactions.
 
-## State and checkpoint rules
+1. Validate the plan, current rules, dependencies and cancellation, then commit the Pending → Processing claim.
+2. Acquire the SQLite write lock again and recheck the claim, rules and stop flag. Invoke the service. Its business rows, receipt, stage checkpoint and run status all commit together. Both business writers still support standalone calls with post-commit readback. Inside the workflow they use the caller transaction for readback and a fresh status read follows commit.
 
-Each new persisted plan starts with all nine stages Pending. A plan checkpoint stores request/configuration fingerprints and dependencies. `save_safe_checkpoint()` can record only allowlisted plan-validation metadata for a Pending stage; it does not accept caller JSON or `StageOutput` objects.
+| Interruption or concurrent request | Durable outcome |
+|---|---|
+| Before the claim commits | Stage stays Pending. |
+| After claim, before the second commit | Stage stays Processing. SQLite rolls back all work in the second transaction, including projects for earlier companies in the same batch. Resume reports reconciliation is required. |
+| Response lost after the second commit | Status can read the recorded outcome. A second submission cannot repeat that stage. |
+| Stop commits between claim and dispatch | Cancelled run. Service dispatch is blocked. |
+| Stop overlaps an active write transaction | The existing writer can finish first. A committed stop preserves the resulting receipt and blocks future claims. A busy error means cancellation has not been confirmed. |
 
-The existing in-memory state matrix remains: Pending may move to Processing, Needs Review, or Failed; Processing may move to Needs Review or Failed. The migration enforces valid stage transitions and immutable stage identity. Completed checkpoints are blocked by database triggers because Phase 10.3 has no trusted executor that can prove completed work. The orchestrator run itself is also blocked from changing to Completed. A serialized StageOutput or caller-supplied status cannot certify execution.
+A successful stop stores Needs Review and derives effective Cancelled from a monotonic flag. A stop can still be recorded after an evidence change. Repeated stops are idempotent. Resume checks the current rules and stored checkpoints. It never starts a service or reuses an old input bundle. A Processing claim has no automatic reset. Safe plan metadata can be saved for a Pending stage only. An interrupted claim requires operator reconciliation.
 
-`status` validates the stored request, fingerprints, checkpoint JSON, and ordered stage list before returning it. Corrupt or mismatched checkpoint data is rejected. The configuration digest is calculated from the approved JSON rules file; resume re-loads and validates the current rules, then compares both rules and plan fingerprints.
+## Receipt validation and production boundary
 
-## Resume behavior
+Discovery binds company rows and company-level sources. Research and qualification also bind the companies' projects and evidence membership. Status, execution and resume reject stale snapshots after changes to a protected row or to membership within that stage's scope. Adding project-linked evidence during successful research preserves the earlier discovery receipt.
 
-`resume` runs under `BEGIN IMMEDIATE` and checks the saved plan, current ICP configuration, cancellation flag, stage order, dependencies, and state. It never accepts authorization Booleans or StageOutput values. An interrupted Processing stage requires manual reconciliation and is not retried. A forged Completed state, Failed/Needs Review stage, stale rules file, cancelled workflow, or corrupt checkpoint blocks automatic resume.
+The worker registers a connection-local SQLite function restricted to the specific result after the service returns. Ordinary repository connections cannot issue receipts. Triggers prevent replacement of existing stages and freeze finalized checkpoints. These guarantees assume trusted application code and file access controls. A privileged database editor or code running inside the worker can alter the trust boundary.
 
-For a valid plan whose stages are Pending, resume records its attempt and returns `unsupported_resume_operation`: no business-stage executor is implemented, so it performs no stage work. Concurrent resume calls serialize in SQLite; because this phase cannot execute a stage, they cannot duplicate provider or business work. A later task must add atomic stage claims and trusted service adapters before resume can continue execution.
-
-## Cooperative cancellation
-
-`stop` sets a monotonic cancellation flag in a transaction. Repeated requests are idempotent. It preserves stage rows, including any Processing state, and prevents this resume interface from continuing. Because the legacy run-status check has no Cancelled value, storage keeps `workflow_runs.workflow_status` at Needs Review and the status command derives effective state `Cancelled` from the cancellation flag.
-
-This is a cooperative stop request, not force termination of a process. The schema rejects a new Processing claim after the cancellation flag is set; a future executor must still check cancellation before dispatching any external call in the same controlled operation. An in-flight external request must be reconciled for result and cost; a stop request cannot establish that it was not billed or undo it. The current implementation has no in-flight stage execution.
+Even a provisional Qualified result leaves the run in Needs Review at Human Approval. Production approval, contact discovery, email enrichment, verification, export promotion, outreach and CRM import remain blocked. Read-only QA can assess saved rows independently. Future work includes authenticated human review, an operator procedure for interrupted claims and a separate authorization and budget system for any live provider execution.
 
 ## CLI
 
@@ -47,32 +51,13 @@ Run from the repository root with the project source directory on `PYTHONPATH`:
 $env:PYTHONPATH = "src"
 python -m gtm_engine.workflow --help
 python -m gtm_engine.workflow run --geography "Pacific Northwest" --target-count 5 --dry-run
-python -c "from gtm_engine.database import initialize_database; initialize_database(r'D:\temp\workflow-v6.db')"
-python -m gtm_engine.workflow create-plan --database "D:\temp\workflow-v6.db" --geography "Pacific Northwest" --target-count 5 --idempotency-key "example-plan-001"
-python -m gtm_engine.workflow status <workflow-uuid> --database "D:\temp\workflow-v6.db"
-python -m gtm_engine.workflow resume <workflow-uuid> --database "D:\temp\workflow-v6.db"
-python -m gtm_engine.workflow stop <workflow-uuid> --database "D:\temp\workflow-v6.db"
+python -c "from gtm_engine.database import initialize_database; initialize_database(r'D:\temp\workflow-v7.db')"
+python -m gtm_engine.workflow create-plan --database "D:\temp\workflow-v7.db" --geography "Pacific Northwest" --target-count 5 --idempotency-key "example-plan-001"
+python -m gtm_engine.workflow status <workflow-uuid> --database "D:\temp\workflow-v7.db"
+python -m gtm_engine.workflow resume <workflow-uuid> --database "D:\temp\workflow-v7.db"
+python -m gtm_engine.workflow stop <workflow-uuid> --database "D:\temp\workflow-v7.db"
 ```
 
-`run` remains a non-persisting dry run; omitting `--dry-run` is denied. `create-plan` requires an existing schema-v6 database and explicitly stores a plan, not execution. It does not auto-migrate a database. Create or migrate a disposable/local database separately through the reviewed database initialization workflow before using it. The protected pilot database path is rejected.
+`run` remains a non-persisting dry run; omitting `--dry-run` is denied. `create-plan` requires an existing schema-v7 database and explicitly stores a plan, not execution. It does not auto-migrate a database. Create or migrate a disposable/local database separately through the reviewed database initialization workflow before using it. The protected pilot database path is rejected.
 
 `status` returns structured state and checkpoints. `resume` returns exit code 4 when safe continuation is unavailable, and never claims a resumed stage ran. Invalid requests/IDs/database/schema/checkpoints return structured errors. `stop` returns success for a new or repeated cancellation request. No CLI command enables production execution.
-
-## Authorization, providers, and idempotency limits
-
-Persisting a plan is a local database operation and does not authorize any later business action. Production qualification, contact discovery, enrichment, verification, export readiness, paid tools, CRM import, and outbound communication retain their existing guards. The workflow package does not instantiate providers, adapt service callables, or inject test fixtures.
-
-Creation is idempotent only when the caller supplies an idempotency key; calls without a key intentionally create distinct plans even when their requests match. Stage writes are atomic with plan creation. Resume calls serialize but do not claim stages because no execution is supported. There is no durable event log for every status read or repeated stop request; the current model stores the latest cancellation and resume counters. SQLite triggers prevent deletion of orchestration/stage rows, freeze request and stage identity fields, enforce state transitions, and block completion claims. Safe checkpoint metadata and operational counters remain mutable, so this is not append-only workflow history or cryptographic immutability against a person with direct database-file access.
-
-## Verification and remaining work
-
-Offline tests cover plan creation/readback, workflow-level discovery without company ID, safe checkpoints, idempotency, stale rules, forged completion, corruption, interrupted Processing, concurrent resumes, stop/repeated stop/stop during Processing, protected pilot path, CLI round-trip, v1→v6 and v5→v6 migration, rollback, and repeat initialization. All use temporary databases and synthetic values.
-
-Remaining work before execution:
-
-1. Add explicit adapters to existing business-stage services only after each provider, evidence, authorization, and budget boundary is independently verified.
-2. Add authenticated operator controls and trusted reviewer handoffs; a workflow ID is not authorization.
-3. Add atomic stage claims and trusted completion receipts based on actual persisted service results.
-4. Reconcile interrupted provider side effects and unknown cost before any retry; keep paid calls disabled without a shared bounded campaign budget.
-5. Add durable event history, operational logging/retention controls, and deployment-level database backup/restore procedures.
-6. Keep Contact Discovery, qualification finalization, enrichment, verification, export, CRM import, and outreach blocked until their production authorization requirements are met.

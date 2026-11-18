@@ -607,6 +607,7 @@ def recover_stale_workflows(
     with connect_database(db_path) as connection:
         stale = connection.execute(
             """SELECT * FROM workflow_steps WHERE step_status = 'Processing' AND updated_at < ?
+               AND workflow_run_id IN (SELECT id FROM workflow_runs WHERE workflow_name <> 'gtm_orchestrator')
                ORDER BY workflow_run_id, step_order""",
             (cutoff,),
         ).fetchall()
@@ -654,7 +655,7 @@ def recover_stale_workflows(
             )
         stale_runs = connection.execute(
             """SELECT id FROM workflow_runs
-               WHERE workflow_status = 'Processing' AND updated_at < ?""",
+               WHERE workflow_status = 'Processing' AND updated_at < ? AND workflow_name <> 'gtm_orchestrator'""",
             (cutoff,),
         ).fetchall()
         for run in stale_runs:

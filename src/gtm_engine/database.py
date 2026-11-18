@@ -9,7 +9,7 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 
 
@@ -34,6 +34,22 @@ def connect_database(path: str | Path | None = None) -> Iterator[sqlite3.Connect
         raise
     finally:
         connection.close()
+
+
+@contextmanager
+def service_connection(path: str | Path, transaction: sqlite3.Connection | None, *, write: bool = False):
+    """Join the workflow's transaction or use the standalone service's connection."""
+    if transaction is None:
+        with connect_database(path) as connection:
+            if write:
+                connection.execute("BEGIN IMMEDIATE")
+            yield connection
+        return
+    main_path = next(row[2] for row in transaction.execute("PRAGMA database_list") if row[1] == "main")
+    if (not transaction.in_transaction or not main_path or not Path(main_path).samefile(path)
+            or not transaction.execute("PRAGMA foreign_keys").fetchone()[0]):
+        raise ValueError("An active transaction for the specified database with foreign keys enabled is required.")
+    yield transaction
 
 
 def initialize_database(path: str | Path | None = None) -> Path:

@@ -2,7 +2,7 @@
 
 ## Scope and Location
 
-The database is a local research-data store at `data/gtm_engine.db`. Initialize it with `initialize_database()` from `gtm_engine.database`; the default path is derived from the source tree, not hardcoded as an absolute machine path. Initialization applies ordered, transactional schema migrations and does not delete existing rows. Schema version 2 adds qualification review and append-only decision history; schema version 3 adds contact-linked email enrichment runs, append-only attempt/event history, and review-only candidate storage; schema version 4 adds source publication/allowlisted identity facts and append-only independent email-verification history; schema version 5 adds append-only data-quality assessment history; schema version 6 adds workflow-level orchestration metadata and company-independent stage checkpoints while preserving legacy workflow tables. See [`qualification-review-authorization.md`](qualification-review-authorization.md), [`email-enrichment-waterfall.md`](email-enrichment-waterfall.md), [`email-verification.md`](email-verification.md), [`data-quality.md`](data-quality.md), and [`main-orchestrator-implementation.md`](main-orchestrator-implementation.md). The `.gitignore` excludes the database file and all real contents of `data/`.
+The database is a local research-data store at `data/gtm_engine.db`. Initialize it with `initialize_database()` from `gtm_engine.database`; the default path is derived from the source tree, not hardcoded as an absolute machine path. Initialization applies ordered, transactional schema migrations and does not delete existing rows. Schema version 2 adds qualification review and append-only decision history; schema version 3 adds contact-linked email enrichment runs, append-only attempt/event history, and review-only candidate storage; schema version 4 adds source publication/allowlisted identity facts and append-only independent email-verification history; schema version 5 adds append-only data-quality assessment history; schema version 6 adds workflow-level orchestration metadata and company-independent stage checkpoints while preserving legacy workflow tables; schema version 7 adds immutable workflow-scoped receipts for trusted offline completion of the first three business stages. See [`qualification-review-authorization.md`](qualification-review-authorization.md), [`email-enrichment-waterfall.md`](email-enrichment-waterfall.md), [`email-verification.md`](email-verification.md), [`data-quality.md`](data-quality.md), and [`main-orchestrator-implementation.md`](main-orchestrator-implementation.md). The `.gitignore` excludes the database file and all real contents of `data/`.
 
 From the repository root, initialize using Python with `src/` on the import path:
 
@@ -37,7 +37,11 @@ No packages beyond Python's standard library are required.
 
 Foreign keys are enabled on every connection. Historical relationships use restrictive delete behavior; the schema does not cascade-delete evidence or workflow history. Company name and domain normalization is used to find possible duplicates, not to merge legal entities. Similar names and shared domains can represent distinct companies; callers must review candidate matches.
 
-## Workflow Status and Checkpoint Recovery
+## Orchestrated workflow recovery
+
+Schema v7 commits a stage claim separately. For the three connected offline stages the worker then commits all business rows, the receipt, the checkpoint and run state together. An unfinished claim blocks replay. A receipt records the processing of supplied sources and conveys no human authorization. Legacy stale-step recovery skips these runs. See the [workflow implementation guide](main-orchestrator-implementation.md) for transaction boundaries and cancellation ordering.
+
+## Legacy workflow status and checkpoint recovery
 
 Workflow runs, steps, and enrichment attempt records use these statuses: `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. These describe processing state, not ICP qualification status.
 

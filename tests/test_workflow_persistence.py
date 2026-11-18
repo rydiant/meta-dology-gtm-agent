@@ -405,7 +405,7 @@ class WorkflowMigrationTests(unittest.TestCase):
                 )
             connection.commit()
 
-    def test_migration_v1_through_v6_preserves_company_project_and_evidence_ids(self):
+    def test_migration_v1_through_v7_preserves_company_project_and_evidence_ids(self):
         with closing(sqlite3.connect(self.db)) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -427,14 +427,14 @@ class WorkflowMigrationTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
             for table, record_id in (("companies", "co-synthetic"), ("projects", "pr-synthetic"), ("source_evidence", "ev-synthetic")):
                 self.assertEqual(connection.execute(f"SELECT COUNT(*) FROM {table} WHERE id=?", (record_id,)).fetchone()[0], 1)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_stage_checkpoints").fetchone()[0], 0)
 
-    def test_migration_v5_to_v6_is_idempotent_and_preserves_prior_workflow_rows(self):
+    def test_migration_v5_to_v7_is_idempotent_and_preserves_prior_workflow_rows(self):
         self._apply_through_v5()
         with closing(sqlite3.connect(self.db)) as connection:
             now = "2026-01-01T00:00:00Z"
@@ -447,11 +447,48 @@ class WorkflowMigrationTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
             row = connection.execute("SELECT workflow_name, company_id FROM workflow_runs WHERE id='old-run'").fetchone()
             self.assertEqual(row["workflow_name"], "legacy")
             self.assertIsNone(row["company_id"])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_migration_v6_to_v7_preserves_existing_workflow_history(self):
+        self._apply_through_v5()
+        migration6 = next((Path(__file__).resolve().parents[1] / "src" / "gtm_engine" / "migrations").glob("0006_*.sql"))
+        now = "2026-01-01T00:00:00Z"
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.executescript(f"BEGIN IMMEDIATE;\n{migration6.read_text(encoding='utf-8')}\nPRAGMA user_version=6;\nCOMMIT;")
+            connection.execute(
+                "INSERT INTO companies(id,company_name,normalized_name,created_at,updated_at) VALUES('co-v6','V6 Synthetic Co','v6 synthetic co',?,?)",
+                (now, now),
+            )
+            connection.execute(
+                "INSERT INTO workflow_runs(id,workflow_name,workflow_status,started_at,updated_at) VALUES('v6-run','legacy','Pending',?,?)",
+                (now, now),
+            )
+            connection.execute(
+                "INSERT INTO workflow_steps(id,workflow_run_id,company_id,step_name,step_order,updated_at) VALUES('v6-step','v6-run','co-v6','legacy-step',0,?)",
+                (now,),
+            )
+            connection.execute("PRAGMA user_version=6")
+            connection.commit()
+        sample = self.root / "shape.db"
+        initialize_database(sample)
+        plan = persist_workflow_plan(sample, make_workflow_request(target_company_count=1))
+        with connect_database(self.db) as connection:
+            connection.execute("ATTACH DATABASE ? AS sample", (str(sample),))
+            for table in ("workflow_runs", "workflow_orchestration", "workflow_stage_checkpoints"):
+                connection.execute(f"INSERT INTO main.{table} SELECT * FROM sample.{table}")
+        initialize_database(self.db)
+        self.assertEqual(get_workflow_status(self.db, plan["workflow_id"]), plan)
+        initialize_database(self.db)
+        with connect_database(self.db) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_runs WHERE id='v6-run'").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_steps WHERE id='v6-step'").fetchone()[0], 1)
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_v5_migration_preserves_existing_company_project_contact_and_phase_history(self):
         self._apply_through_v5()
@@ -575,25 +612,40 @@ class WorkflowMigrationTests(unittest.TestCase):
         with connect_database(self.db) as connection:
             after = {table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in tables}
             self.assertEqual(after, before)
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_failed_v6_migration_rolls_back_then_can_be_retried(self):
+    def test_failed_v6_migration_still_rolls_back_before_v7(self):
         self._apply_through_v5()
+        broken = self.root / "broken"
+        broken.mkdir()
+        (broken / "0006_workflow_persistence.sql").write_text("CREATE TABLE partial(id); INVALID SQL;", encoding="utf-8")
+        with patch("gtm_engine.database.MIGRATIONS_DIR", broken), self.assertRaises(sqlite3.Error):
+            initialize_database(self.db)
+        with connect_database(self.db) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_schema WHERE name='partial'").fetchone())
+        initialize_database(self.db)
+
+    def test_failed_v7_migration_rolls_back_then_can_be_retried(self):
+        self._apply_through_v5()
+        migration6 = next((Path(__file__).resolve().parents[1] / "src" / "gtm_engine" / "migrations").glob("0006_*.sql"))
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.executescript(f"BEGIN IMMEDIATE;\n{migration6.read_text(encoding='utf-8')}\nPRAGMA user_version=6;\nCOMMIT;")
         broken = self.root / "broken-migrations"
         broken.mkdir()
-        (broken / "0006_workflow_persistence.sql").write_text(
+        (broken / "0007_trusted_stage_receipts.sql").write_text(
             "CREATE TABLE migration_partial (id TEXT);\nTHIS IS INVALID SQL;\n", encoding="utf-8"
         )
         with patch("gtm_engine.database.MIGRATIONS_DIR", broken), self.assertRaises(sqlite3.Error):
             initialize_database(self.db)
         with closing(sqlite3.connect(self.db)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertIsNone(connection.execute("SELECT name FROM sqlite_master WHERE name='migration_partial'").fetchone())
         initialize_database(self.db)
         with closing(sqlite3.connect(self.db)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
 
 
 class WorkflowPersistenceCliTests(unittest.TestCase):
