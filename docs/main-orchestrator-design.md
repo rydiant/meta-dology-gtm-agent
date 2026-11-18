@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document records a read-only architecture audit and proposes a future workflow. **No orchestrator, CLI, adapter, schema change, or authorization change is implemented by this document.** Skills are instruction files for Codex; they are not executable pipeline stages. Deepline catalog metadata is not a Python integration. The repository has callable components and workflow persistence helpers, but it cannot currently run a real end-to-end company campaign.
+This document records the architecture audit and future workflow. Task 10.2 has since added shared contracts, an in-memory dry-run planner, and a blocker-only production coordinator; those additions do not execute an end-to-end company campaign. The CLI remains dry-run only. Skills are instruction files for Codex; they are not executable pipeline stages. Deepline catalog metadata is not a Python integration.
 
 Business facts and ICP qualification remain governed by [`business-context.md`](business-context.md). Paid execution remains $0 by default under [`AGENTS.md`](../AGENTS.md). Current production qualification, contact, enrichment, verification, and completed-export authorization boundaries remain deny-all.
 
@@ -99,9 +99,9 @@ Proposed execution order: create run and inputs fingerprint; discover organizati
 
 **Cancellation:** A safe stop is a persisted cancellation request observed between stages and before any provider invocation. Do not interrupt an in-flight paid call and assume it was not billed. Reconcile its result/cost or retain the reservation and route to review. Cancellation is not currently a workflow status; represent it through an explicit event/reason in a future version rather than overloading `Failed` or `Completed`.
 
-## Proposed CLI (not implemented)
+## CLI status
 
-No package entry point or orchestrator CLI currently exists. The following is a **design only**; commands will not work until a later task implements and tests them:
+Task 10.2 implements `python -m gtm_engine.workflow --help` and the dry-run command shown below. These commands create an in-memory plan only. The following status/resume/cancel commands remain a **design only** and do not work until later tasks implement them:
 
 ```powershell
 # Proposed: create a non-live run from the approved rules file
@@ -185,9 +185,9 @@ All synthetic positive authorization must use fictional records and disposable d
 
 These are sequencing suggestions, not approved implementation or deployment actions.
 
-### Task 10.2 — Contracts and orchestration core
+### Task 10.2 — Contracts and orchestration core (foundation implemented)
 
-Define typed `WorkflowRequest`, `WorkflowContext`, stage protocol, immutable stage result/error types, versioned configuration fingerprint, run/stage idempotency keys, event/checkpoint model, cancellation semantics, and dry-run planner. Reconcile campaign-level steps with current non-null `workflow_steps.company_id` before adding orchestration writes. Preserve current authorization gates.
+Implemented: typed request/geography/configuration/mode/stage/outcome/error/review contracts, stage order/dependencies, non-persisting dry-run planner and CLI, blocker-only production response, and stage output-shape checks. Not implemented: execution-capable service adapters, database persistence, run/stage idempotency, event/checkpoint history, cancellation/resume, and campaign budget. Reconcile campaign-level steps with current non-null `workflow_steps.company_id` before adding orchestration writes. Preserve current authorization gates.
 
 ### Task 10.3 — Stage adapters and review pauses
 
@@ -203,7 +203,7 @@ Run the synthetic end-to-end suite; audit privacy, data lineage, bundle publicat
 
 ## Live-readiness blockers
 
-- No orchestrator, stage registry, common context/result/error contract, command-line entry point, or end-to-end idempotency exists.
+- A limited in-memory planner/coordinator exists, but no execution-capable service adapters, persistent orchestrator, run-level event history, or end-to-end idempotency exists. Its CLI supports help and dry-run only.
 - Existing workflow tables are generic step/checkpoint storage; they do not execute work, persist stage event history, represent campaign-level discovery cleanly, guarantee cross-run dedupe, or enforce authorization. Resume returns a claim/checkpoint only.
 - Company discovery CLI/provider access is blocked by unresolved cost semantics, missing budget controller and disabled live flag.
 - Project research and contact discovery lack enabled real-source/provider adapters.
