@@ -365,7 +365,7 @@ class EvidenceMigrationTests(unittest.TestCase):
             initialize_database(database)
             report = inspect_database(database)
             self.assertTrue(report["valid"])
-            self.assertEqual(report["schema_version"], 9)
+            self.assertEqual(report["schema_version"], 10)
             with connect_database(database) as connection:
                 self.assertEqual(dict(connection.execute("SELECT * FROM source_evidence WHERE id=?",
                                                          (citation["id"],)).fetchone()), citation)

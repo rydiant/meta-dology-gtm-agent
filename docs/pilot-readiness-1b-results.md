@@ -1,0 +1,44 @@
+# Pilot Readiness 1B — Evidence-bound human review
+
+## Identity and source trust
+
+The repository has an offline review console and a deny-all authentication boundary. It has no configured identity provider, reviewer session integration, or independent source verification authority. `PilotReviewService` defaults to `DenyAllPilotReviewAuthority`. Its public interface accepts requests, decisions, and reasons. The application-owned authority resolves the reviewer and checks source verification. The only positive authority in this milestone is a fictional fixture in isolated tests. [Pilot review service](../src/gtm_engine/qualification/pilot_review.py) · [Authority interface](../src/gtm_engine/qualification/pilot_review_auth.py)
+
+For a trusted adapter, the subject must come from a provider-validated session or assertion. The expected issuer and audience are application policy. The service checks both, enforces the reviewer or admin role, checks the UTC grant validity window at decision time and on eligibility recheck, and requires the adapter to check current permission and revocation. Only an admin can revoke an approval. The application must bind a single-use acknowledgement to the exact command digest, including the packet, request, company, prior decision revision, choice, reason, and any revocation target. Only issuer, stable subject, role, audience, validity window, and an opaque grant reference are stored. The UTC timestamps at this seam use microsecond precision and a trailing `Z`.
+
+Independent verification must cover the exact current evidence snapshot. The verifier must check source authenticity, legal identity, documented cost and role provenance, and currentness of dated stage and status claims. The trusted adapter returns an immutable verification record reference. A replacement verification of the same capture requires a fresh reference and review. A content hash establishes consistency. The current implementation has no source verification authority or production approval path.
+
+## Review data and migration
+
+Schema v10 adds append-only `pilot_review_requests` and `pilot_review_events`. A request retains the company, selected project IDs, the current capture revision IDs and fingerprints, provisionally evaluated rules, rules version and fingerprint, and optional workflow plan and qualification receipt binding. The review interface returns the saved manifest and exact historical captures so reviewers can inspect the relevant excerpts. A decision event retains the immutable request reference, authenticated actor and role, grant reference, explicit reason, UTC timestamp, company-level revision, and revocation target where applicable. An approval also stores the exact acknowledged verification reference. No mutable company qualification field is required for the pilot ledger. [Migration](../src/gtm_engine/migrations/0010_pilot_review.sql)
+
+Schema initialization verifies the new storage and guards. The migration is additive and runs under the existing SQLite migration lock and transaction. A disposable v9 upgrade preserved existing capture records and maintained foreign-key integrity. The old review and receipt histories remain available. SQLite guards protect normal application writes. Privileged code or direct database administration remains a separate trust boundary.
+
+## Lifecycle
+
+1. `submit()` creates an idempotent Pending Review request for one company and explicit project IDs. The packet is built under a database transaction from the 1A capture heads. When a workflow is supplied, its validated receipts must cover the company, projects, and current rules, and the workflow must remain uncancelled.
+2. `get_request()` shows the frozen evidence, provisional rule states, and whether the material snapshot is still current. The application can obtain a digest for an exact decision or revocation command to bind a trusted acknowledgement.
+3. `decide()` authenticates and revalidates the request under the writer transaction. Approval requires independently verified evidence with at least one project satisfying all hard project rules. Evidence conflicts, missing verification, stale captures, changed rules, and superseded requests prevent approval. An authenticated reviewer can record Rejected or Needs Review for a current packet.
+4. `has_current_approval()` checks the latest decision revision, current packet, command binding, provider grant, exact current source verification reference, and grant validity window. Expired or revoked grants and revoked or replaced source verification records make the approval ineligible while preserving history. A newer decision supersedes the earlier one. An admin can append a revocation, including for an approval whose source packet has become stale.
+
+Both decision creation and the single-use grant reservation occur in the same local transaction. A conflict or rollback leaves the prior state intact. A repeated request key retrieves its original packet when the contents match. To reconcile an uncertain response, read the existing decision before submitting another command. Material source revisions change the packet. Repeat observations of identical content and evidence outside the selected scope leave standalone review packets current. A workflow-linked packet also depends on its workflow receipt scope. Legacy review methods cannot approve or expose a current legacy approval for a pilot-managed company.
+
+## Offline verification
+
+The preflight suite passed 472 tests at the schema v9 baseline. The completed suite passed **489 tests with zero failures or errors**. The 17 new tests exercise durable fictional approval, role and identity mismatches, expired and revoked grants, missing verification, conflicting evidence, stale rules and revisions, unrelated observations, replay, concurrent approval, revocation, transaction rollback, workflow cancellation, legacy bypass prevention, and v9 upgrade on disposable storage. The normal production service rejects an approval from the same synthetic database.
+
+A separate migration check rejected a premature commit in the v10 migration, rolled back its DDL, and then upgraded and reinitialized successfully. The populated pilot remained at schema v1 with integrity `ok`, zero foreign-key violations, 18 companies, 1 project, 68 evidence records, 0 contacts, and 18 NULL qualification statuses. Its SHA-256 matched the baseline.
+
+## Final engineering audit
+
+The initial authority interface returned a Boolean for source verification. The audit reproduced an approval becoming eligible again after verification was withdrawn and reissued for the same material. The decision and its authenticated acknowledgement now bind the exact verification record. A replacement record requires a fresh review, including when the capture fingerprint is identical. The service checks the reference again before writing an approval. The three added regressions cover re-verification after revocation, a change between acknowledgement and persistence, and rejection of a Boolean result. The audit baseline passed 489 tests. The final suite passed **492 tests with zero failures or errors**.
+
+Disposable checks covered fresh v10, upgrades from v1, v7, v8 and v9, concurrent v9-to-v10 migration across processes, and preservation of source citations, capture revisions, qualification history and workflow receipts. A forced process exit after the approval insert and before commit left the request pending and the decision and grant unused. CLI smoke tests passed for help, dry run, denied production run, create-plan, status, guarded resume and repeated stop. Normal workflow dispatch refused both Human Approval and Contact Discovery.
+
+## Requirements before production and Pilot Readiness 2
+
+- Configure and independently review an approved identity provider and server-managed sessions. Validate signatures, issuer, audience, validity and revocation. Provision reviewer roles server-side, protect the acknowledgement flow, and use a local trusted grant store or equivalent atomic replay and revocation mechanism.
+- Approve private artifact storage and source verification procedures. Keep a durable verification record for the exact capture revisions and revalidate issuer, relevance, and currentness. Separate synthetic fixtures and databases from the pilot deployment.
+- Before a one-company handoff, revalidate the current approved review, workflow and project scope, cancellation, evidence, and authority. Persist a revocable, idempotent manual handoff under the same transaction as its eligibility check. Recheck authorization at collection and before contact writes. Obtain separate operator approval for the pilot.
+
+The existing Contact Discovery gate remains deny-all. This service exposes no production reviewer endpoint or contact handoff.

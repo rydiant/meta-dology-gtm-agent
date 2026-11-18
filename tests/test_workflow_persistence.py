@@ -427,7 +427,7 @@ class WorkflowMigrationTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             for table, record_id in (("companies", "co-synthetic"), ("projects", "pr-synthetic"), ("source_evidence", "ev-synthetic")):
                 self.assertEqual(connection.execute(f"SELECT COUNT(*) FROM {table} WHERE id=?", (record_id,)).fetchone()[0], 1)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
@@ -447,7 +447,7 @@ class WorkflowMigrationTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             row = connection.execute("SELECT workflow_name, company_id FROM workflow_runs WHERE id='old-run'").fetchone()
             self.assertEqual(row["workflow_name"], "legacy")
             self.assertIsNone(row["company_id"])
@@ -484,7 +484,7 @@ class WorkflowMigrationTests(unittest.TestCase):
         self.assertEqual(get_workflow_status(self.db, plan["workflow_id"]), plan)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_runs WHERE id='v6-run'").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_steps WHERE id='v6-step'").fetchone()[0], 1)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
@@ -612,7 +612,7 @@ class WorkflowMigrationTests(unittest.TestCase):
         with connect_database(self.db) as connection:
             after = {table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in tables}
             self.assertEqual(after, before)
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
@@ -645,7 +645,7 @@ class WorkflowMigrationTests(unittest.TestCase):
             self.assertIsNone(connection.execute("SELECT name FROM sqlite_master WHERE name='migration_partial'").fetchone())
         initialize_database(self.db)
         with closing(sqlite3.connect(self.db)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
 
 
 class WorkflowPersistenceCliTests(unittest.TestCase):

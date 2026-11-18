@@ -47,6 +47,8 @@ New upstream receipts exclude contact-linked evidence and later company decision
 
 [Migration v9](../src/gtm_engine/migrations/0009_evidence_capture.sql) adds append-only offline evidence capture revisions linked to `source_evidence` and records newer retrievals of unchanged content as observations. It preserves existing citations and receipt history. A material capture or revision adds a citation and invalidates review and workflow snapshots that cover the changed evidence scope. Verification remains pending or in review. [Pilot Readiness 1A](pilot-readiness-1a-results.md)
 
+[Migration v10](../src/gtm_engine/migrations/0010_pilot_review.sql) adds append-only pilot review requests and decision events, with same-company foreign keys, monotonic review revisions, and single-use acknowledgement references. Existing history remains in place. The pilot authority defaults to deny-all and Contact Discovery remains blocked. [Pilot Readiness 1B](pilot-readiness-1b-results.md)
+
 ## Legacy workflow status and checkpoint recovery
 
 Workflow runs, steps, and enrichment attempt records use these statuses: `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. These describe processing state, not ICP qualification status.

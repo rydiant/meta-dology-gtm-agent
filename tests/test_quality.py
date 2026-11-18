@@ -514,7 +514,7 @@ class QualityMigrationTests(QualityBase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], company["id"])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -534,7 +534,7 @@ class QualityMigrationTests(QualityBase):
         with connect_database(legacy) as connection:
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({"data_quality_runs", "data_quality_results"}.issubset(tables))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
 
     def test_v5_migration_failure_rolls_back_and_retries(self):
         legacy = self.db.parent / "legacy-v4-failure.db"
@@ -560,7 +560,7 @@ class QualityMigrationTests(QualityBase):
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v5'").fetchone())
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
 
     def test_foreign_keys_are_enabled_for_quality_results(self):
         company = self.company()

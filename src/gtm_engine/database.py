@@ -9,7 +9,7 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 _SIMULATION_SCHEMA = {
     ("table", "workflow_simulated_budgets"),
@@ -36,6 +36,13 @@ _CAPTURE_SCHEMA = {
     ("trigger", "evidence_capture_citation_no_update"),
     ("trigger", "evidence_capture_citation_no_replace"),
 }
+_PILOT_REVIEW_SCHEMA = {
+    ("table", "pilot_review_requests"), ("table", "pilot_review_events"),
+    ("index", "pilot_review_one_decision"), ("trigger", "pilot_review_request_no_replace"),
+    ("trigger", "pilot_review_event_validate_insert"),
+    ("trigger", "pilot_review_request_no_update"), ("trigger", "pilot_review_request_no_delete"),
+    ("trigger", "pilot_review_event_no_update"), ("trigger", "pilot_review_event_no_delete"),
+}
 
 
 def validate_simulation_schema(connection: sqlite3.Connection) -> None:
@@ -59,6 +66,12 @@ def validate_schema_guards(connection: sqlite3.Connection, version: int) -> None
         validate_simulation_schema(connection)
     if version >= 9:
         validate_capture_schema(connection)
+    if version >= 10:
+        installed = {tuple(row) for row in connection.execute(
+            "SELECT type, name FROM sqlite_schema WHERE name GLOB 'pilot_review_*'"
+        )}
+        if not _PILOT_REVIEW_SCHEMA <= installed:
+            raise RuntimeError("Schema v10 is missing required pilot review storage or guards.")
 
 
 def _database_path(path: str | Path | None = None) -> Path:

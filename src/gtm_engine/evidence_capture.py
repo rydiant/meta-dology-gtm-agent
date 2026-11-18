@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from .database import connect_database, validate_capture_schema
+from .database import SCHEMA_VERSION, connect_database, validate_schema_guards
 from .qualification.project import canonical_stage
 from .research.validation import contains_sensitive_data, valid_http_url, valid_utc_timestamp
 
@@ -167,7 +167,7 @@ def _stream_key(content: dict) -> str:
 
 
 @contextmanager
-def _connection(db_path: str | Path, *, write: bool = False):
+def _connection(db_path: str | Path, *, write: bool = False, minimum_schema: int = 9):
     target = Path(db_path).resolve(strict=True)
     pilot = Path(__file__).resolve().parents[2] / "data" / "company_discovery_pilot.db"
     if not target.is_file():
@@ -176,9 +176,10 @@ def _connection(db_path: str | Path, *, write: bool = False):
         raise PermissionError("Evidence capture requires separate pilot storage.")
     with connect_database(target) as connection:
         connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        if connection.execute("PRAGMA user_version").fetchone()[0] != 9:
-            raise ValueError("Evidence capture requires a database explicitly initialized to schema v9.")
-        validate_capture_schema(connection)
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if not minimum_schema <= version <= SCHEMA_VERSION:
+            raise ValueError(f"An existing database at supported schema v{minimum_schema} or later is required.")
+        validate_schema_guards(connection, version)
         yield connection
 
 
@@ -368,36 +369,41 @@ def assess_evidence(company_id: str, *, db_path: str | Path, project_id: str | N
                     expected_fingerprint: str | None = None) -> dict:
     """Assess current claims for a company or project without asserting source authenticity."""
     with _connection(db_path) as connection:
-        company, project = _entities(connection, company_id, project_id)
-        current = [_read_revision(row) for row in connection.execute(
-            _CAPTURES + """ WHERE citation.company_id=? AND citation.project_id IS ?
-                            AND NOT EXISTS (
-                                SELECT 1 FROM evidence_capture_revisions AS successor
-                                WHERE successor.previous_evidence_id=revision.evidence_id
-                            )
-                            ORDER BY stream_key""",
-            (company_id, project_id),
-        )]
-        contents = [row["content"] for row in current]
-        issues = _issues(contents, project)
-        for content in contents:
-            try:
-                _check_identity(connection, content, company, project)
-            except ValueError:
-                issues.append("stored_entity_identity_changed")
-                break
-        fingerprint = _digest(_canonical({
-            "version": 2, "company": company, "project": project, "issues": issues,
-            "heads": [[row["evidence_id"], row["content_fingerprint"], row["retrieved_at"]] for row in current],
-        }))
-        if expected_fingerprint is not None and fingerprint != expected_fingerprint:
-            raise StaleEvidenceError("Evidence revisions or saved entity facts changed after assessment.")
-        return {
-            "snapshot_fingerprint": fingerprint,
-            "verification_status": "Needs Review" if issues else "Pending Review",
-            "verification_reason": ", ".join(issues) if issues else "Independent verification authority unavailable.",
-            "issues": issues, "revisions": current, "independently_verified": False,
-        }
+        return _assess_evidence(connection, company_id, project_id, expected_fingerprint)
+
+
+def _assess_evidence(connection, company_id: str, project_id: str | None,
+                     expected_fingerprint: str | None = None) -> dict:
+    company, project = _entities(connection, company_id, project_id)
+    current = [_read_revision(row) for row in connection.execute(
+        _CAPTURES + """ WHERE citation.company_id=? AND citation.project_id IS ?
+                        AND NOT EXISTS (
+                            SELECT 1 FROM evidence_capture_revisions AS successor
+                            WHERE successor.previous_evidence_id=revision.evidence_id
+                        )
+                        ORDER BY stream_key""",
+        (company_id, project_id),
+    )]
+    contents = [row["content"] for row in current]
+    issues = _issues(contents, project)
+    for content in contents:
+        try:
+            _check_identity(connection, content, company, project)
+        except ValueError:
+            issues.append("stored_entity_identity_changed")
+            break
+    fingerprint = _digest(_canonical({
+        "version": 2, "company": company, "project": project, "issues": issues,
+        "heads": [[row["evidence_id"], row["content_fingerprint"], row["retrieved_at"]] for row in current],
+    }))
+    if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+        raise StaleEvidenceError("Evidence revisions or saved entity facts changed after assessment.")
+    return {
+        "snapshot_fingerprint": fingerprint,
+        "verification_status": "Needs Review" if issues else "Pending Review",
+        "verification_reason": ", ".join(issues) if issues else "Independent verification authority unavailable.",
+        "issues": issues, "revisions": current, "independently_verified": False,
+    }
 
 
 def verify_evidence(company_id: str, *, db_path: str | Path, expected_fingerprint: str,

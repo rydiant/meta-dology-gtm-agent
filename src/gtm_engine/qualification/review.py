@@ -23,6 +23,14 @@ class StaleReviewRequest(RuntimeError):
     """The review request no longer matches current rules or saved evidence."""
 
 
+def _pilot_managed(connection, company_id: str) -> bool:
+    if connection.execute("PRAGMA user_version").fetchone()[0] < 10:
+        return False
+    return connection.execute(
+        "SELECT 1 FROM pilot_review_requests WHERE company_id=? LIMIT 1", (company_id,)
+    ).fetchone() is not None
+
+
 def _utc_now() -> str:
     current = datetime.now(timezone.utc)
     return current.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -242,6 +250,8 @@ class QualificationReviewService:
         with connect_database(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             request = _get_pending_request(connection, request_id)
+            if _pilot_managed(connection, request["company_id"]):
+                raise ReviewAuthorizationDenied("Pilot-managed companies require evidence-bound pilot review.")
             company, projects, evidence = _snapshot(connection, request["company_id"])
             rules = load_rules(self._rules_path)
             facts = json.loads(request["proposed_facts_json"])
@@ -427,6 +437,9 @@ def _has_current_qualified_decision(company_id: str, *, db_path: str | Path, rul
     """Revalidate a stored decision snapshot; not the production authorization gate."""
     rules = load_rules(rules_path)
     with connect_database(db_path) as connection:
+        connection.execute("BEGIN")
+        if _pilot_managed(connection, company_id):
+            return False
         active = connection.execute(
             """SELECT d.*, r.proposed_facts_json, r.facts_fingerprint, r.proposed_status,
                       r.review_status
