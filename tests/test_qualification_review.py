@@ -513,7 +513,7 @@ class QualificationReviewTests(unittest.TestCase):
             )
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], old_company["id"])
             self.assertEqual(connection.execute("SELECT id FROM projects").fetchone()[0], old_project["id"])
             self.assertEqual(connection.execute("SELECT id FROM source_evidence").fetchone()[0], old_evidence["id"])
@@ -526,7 +526,7 @@ class QualificationReviewTests(unittest.TestCase):
         initialize_database(self.db)
         initialize_database(self.db)
         with connect_database(self.db) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(connection.execute("SELECT count(*) FROM companies").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_decisions'").fetchone()[0], 1)
 
@@ -566,7 +566,7 @@ class QualificationReviewTests(unittest.TestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='qualification_review_requests'").fetchone()[0], 1)
 
     def test_production_contact_writes_and_qualification_persistence_stay_disabled(self):
