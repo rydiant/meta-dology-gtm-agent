@@ -143,12 +143,17 @@ def _make_receipt(connection, workflow_id, stage_id, result):
     service_name = _SERVICE_NAMES[stage_id]
     outcome_status = result.status
     company_ids, record_ids, evidence_ids = result.company_ids, result.record_ids, result.evidence_ids
-    snapshot_project_ids, snapshot_evidence_ids = _snapshot_ids(connection, stage_id.value, company_ids)
-    snapshot_fingerprint = _snapshot_fingerprint(connection, company_ids, snapshot_project_ids, snapshot_evidence_ids)
+    snapshot_project_ids, snapshot_evidence_ids = _snapshot_ids(
+        connection, stage_id.value, company_ids, qualification_inputs_only=True,
+    )
+    snapshot_fingerprint = _snapshot_fingerprint(
+        connection, company_ids, snapshot_project_ids, snapshot_evidence_ids, qualification_inputs_only=True,
+    )
     outcome = {
         **result.details,
         "source_trust": "caller_supplied_offline",
         "source_urls_fetched": False,
+        "snapshot_scope": "qualification_inputs",
         "stage_id": stage_id.value,
         "service_name": service_name,
         "record_ids": record_ids,
@@ -220,7 +225,9 @@ def execute_workflow_stage(
     if not isinstance(stage_id, StageId):
         raise WorkflowPersistenceError("invalid_stage_id", "A defined workflow stage ID is required.")
     if stage_id not in _SUPPORTED_STAGES:
-        raise WorkflowPersistenceError("stage_not_supported", "This phase supports only the first three offline business stages.")
+        from .downstream import _reject_execution
+
+        _reject_execution(database_path, workflow_id, stage_id)
     supplied_company_ids = set()
     if stage_id == StageId.COMPANY_DISCOVERY:
         if discovery_records is None or project_records_by_company is not None or qualification_facts_by_company is not None:

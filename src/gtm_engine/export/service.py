@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import csv
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
@@ -481,14 +482,24 @@ def _atomic_write(output_dir: Path, payloads: dict[str, bytes]) -> tuple[ExportA
                 pass
 
 
-def export_csvs(*, db_path: str | Path | None = None, output_dir: str | Path | None = None) -> ExportResult:
+def export_csvs(
+    *, db_path: str | Path | None = None, output_dir: str | Path | None = None,
+    company_ids: frozenset[str] | None = None,
+) -> ExportResult:
     """Generate four allowlisted CSVs from fresh QA, with no provider or CRM calls."""
     source = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     if not source.is_file():
         raise FileNotFoundError("Export source database does not exist.")
-    initial = assess_database(db_path=source)
-    queue = export_ready_queue(db_path=source)
-    _validate_queue_consistency(initial, queue)
+    def assess_scope() -> tuple[QAReport, tuple[QARecord, ...]]:
+        report = assess_database(db_path=source)
+        queue = export_ready_queue(db_path=source)
+        if company_ids is not None:
+            report = replace(report, records=tuple(row for row in report.records if row.company_id in company_ids))
+            queue = tuple(row for row in queue if row.company_id in company_ids)
+        _validate_queue_consistency(report, queue)
+        return report, queue
+
+    initial, queue = assess_scope()
     ready_company_ids = {item.entity_id for item in queue if item.entity_type == "company"}
     ready_contact_ids = {item.entity_id for item in queue if item.entity_type == "contact"}
     with closing(_read_only_connection(source)) as connection:
@@ -496,9 +507,7 @@ def export_csvs(*, db_path: str | Path | None = None, output_dir: str | Path | N
         contact_rows = _contact_rows(connection, initial)
         review_rows = _review_rows(connection, initial)
         attempts = _attempt_rows(connection, ready_company_ids, ready_contact_ids)
-    latest = assess_database(db_path=source)
-    latest_queue = export_ready_queue(db_path=source)
-    _validate_queue_consistency(latest, latest_queue)
+    latest, latest_queue = assess_scope()
     if _report_signature(initial) != _report_signature(latest):
         raise ExportSnapshotChanged("Company, project, contact, evidence, or authorization data changed during export; no files were written.")
     if _queue_signature(queue) != _queue_signature(latest_queue):

@@ -41,6 +41,10 @@ Foreign keys are enabled on every connection. Historical relationships use restr
 
 Schema v7 commits a stage claim separately. For the three connected offline stages the worker then commits all business rows, the receipt, the checkpoint and run state together. An unfinished claim blocks replay. A receipt records the processing of supplied sources and conveys no human authorization. Legacy stale-step recovery skips these runs. See the [workflow implementation guide](main-orchestrator-implementation.md) for transaction boundaries and cancellation ordering.
 
+[Migration v8](../src/gtm_engine/migrations/0008_workflow_simulated_budget.sql) adds `workflow_simulated_budgets` and `workflow_simulated_provider_operations` with restrictive workflow and contact foreign keys. It preserves prior receipts, workflows, and service histories. The budget has one fixed policy per workflow. An operation's stable key prevents duplicate reservations and replays. Atomic reservations and monotonic operation states retain unresolved costs across connections. Connection-local guards bind reservation writes to the ledger's price, cap, and cancellation checks, and reconciliation writes to simulated charge evidence. Initialization validates the required tables and guards before committing the v8 version bump. The production system has no billing evidence reader. These database controls assume trusted application code and database-file access.
+
+New upstream receipts exclude contact-linked evidence and later company decision fields from their input fingerprint. Existing receipts retain their original scope. Workflow commands require v8 and never migrate implicitly. Migration tests use disposable databases. The populated schema v1 pilot is excluded from workflow writes.
+
 ## Legacy workflow status and checkpoint recovery
 
 Workflow runs, steps, and enrichment attempt records use these statuses: `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. These describe processing state, not ICP qualification status.

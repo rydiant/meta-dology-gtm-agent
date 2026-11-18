@@ -9,8 +9,29 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
+_SIMULATION_SCHEMA = {
+    ("table", "workflow_simulated_budgets"),
+    ("table", "workflow_simulated_provider_operations"),
+    ("trigger", "workflow_simulated_budget_no_update"),
+    ("trigger", "workflow_simulated_budget_no_delete"),
+    ("trigger", "workflow_simulated_budget_insert"),
+    ("trigger", "workflow_simulated_operation_insert"),
+    ("trigger", "workflow_simulated_operation_no_delete"),
+    ("trigger", "workflow_simulated_operation_transition"),
+    ("trigger", "workflow_simulated_operation_stop"),
+    ("trigger", "workflow_simulated_operation_reserve"),
+    ("trigger", "workflow_simulated_operation_reconcile"),
+}
+
+
+def validate_simulation_schema(connection: sqlite3.Connection) -> None:
+    installed = {tuple(row) for row in connection.execute(
+        "SELECT type, name FROM sqlite_schema WHERE name GLOB 'workflow_simulated_*'"
+    )}
+    if not _SIMULATION_SCHEMA <= installed:
+        raise RuntimeError("Schema v8 is missing required simulation ledger tables or guards.")
 
 
 def _database_path(path: str | Path | None = None) -> Path:
@@ -62,6 +83,8 @@ def initialize_database(path: str | Path | None = None) -> Path:
             raise RuntimeError(
                 f"Unsupported database schema version {version}; latest supported is {SCHEMA_VERSION}."
             )
+        if version == 8:
+            validate_simulation_schema(connection)
         if version == 0:
             schema = SCHEMA_PATH.read_text(encoding="utf-8")
             connection.executescript(
@@ -75,8 +98,10 @@ def initialize_database(path: str | Path | None = None) -> Path:
                 raise RuntimeError(f"Missing database migration for schema version {next_version}.")
             migration = migrations[0]
             sql = migration.read_text(encoding="utf-8")
-            connection.executescript(
-                f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {next_version};\nCOMMIT;"
-            )
+            connection.executescript(f"BEGIN IMMEDIATE;\n{sql}")
+            if next_version == 8:
+                validate_simulation_schema(connection)
+            connection.execute(f"PRAGMA user_version = {next_version}")
+            connection.commit()
             version = next_version
     return db_path

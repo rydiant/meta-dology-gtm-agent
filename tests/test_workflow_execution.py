@@ -93,7 +93,7 @@ class OfflineStageExecutionTests(unittest.TestCase):
             discovery_records=[self.company_record()],
         )
 
-    def test_discovery_research_and_provisional_qualification_use_real_service_contracts(self):
+    def run_through_qualification(self):
         discovery = self.run_discovery()
         self.assertEqual(discovery["stages"][0]["state"], "Completed")
         company_id = discovery["stage_receipts"][0]["record_ids"][0]
@@ -124,6 +124,10 @@ class OfflineStageExecutionTests(unittest.TestCase):
             self.db, self.plan["workflow_id"], StageId.ICP_QUALIFICATION,
             qualification_facts_by_company={company_id: facts},
         )
+        return qualification, company_id, facts
+
+    def test_discovery_research_and_provisional_qualification_use_real_service_contracts(self):
+        qualification, company_id, _ = self.run_through_qualification()
         self.assertEqual(qualification["stages"][2]["state"], "Completed", qualification["stage_receipts"][2]["outcome"])
         result = qualification["stage_receipts"][2]["outcome"]["results"][0]
         self.assertEqual(result["provisional_rule_outcome"], "Qualified")
@@ -208,6 +212,19 @@ class OfflineStageExecutionTests(unittest.TestCase):
         with self.assertRaises(WorkflowPersistenceError) as error:
             get_workflow_status(self.db, self.plan["workflow_id"])
         self.assertEqual(error.exception.code, "corrupt_checkpoint")
+
+    def test_malformed_or_sensitive_website_stays_in_review_without_saved_url(self):
+        records = [
+            replace(self.company_record("Synthetic Malformed Website"), company_website="https://[malformed"),
+            replace(self.company_record("Synthetic Unsafe Website"), company_website="https://reserved.example.test/?token=fixture"),
+        ]
+        status = execute_workflow_stage(self.db, self.plan["workflow_id"], StageId.COMPANY_DISCOVERY,
+                                        discovery_records=records)
+        self.assertEqual(status["stages"][0]["state"], "Needs Review")
+        self.assertFalse(status["stage_receipts"][0]["outcome"]["source_urls_fetched"])
+        with connect_database(self.db) as connection:
+            rows = connection.execute("SELECT company_website, normalized_domain FROM companies").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(None, None), (None, None)])
 
     def assert_unfinished(self):
         status = get_workflow_status(self.db, self.plan["workflow_id"])

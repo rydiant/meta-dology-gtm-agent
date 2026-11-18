@@ -11,7 +11,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from .database import SCHEMA_VERSION, initialize_database
+from .database import SCHEMA_VERSION, initialize_database, validate_simulation_schema
 
 
 def _resolved(path: str | Path) -> Path:
@@ -31,9 +31,16 @@ def inspect_database(path: str | Path) -> dict:
         integrity = [row[0] for row in connection.execute("PRAGMA integrity_check")]
         foreign_keys = [tuple(row) for row in connection.execute("PRAGMA foreign_key_check")]
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        return {"path": str(target), "schema_version": version, "supported_schema_version": SCHEMA_VERSION,
-                "integrity": integrity, "foreign_key_violations": foreign_keys,
-                "valid": integrity == ["ok"] and not foreign_keys and 0 <= version <= SCHEMA_VERSION}
+        report = {"path": str(target), "schema_version": version, "supported_schema_version": SCHEMA_VERSION,
+                  "integrity": integrity, "foreign_key_violations": foreign_keys,
+                  "valid": integrity == ["ok"] and not foreign_keys and 0 <= version <= SCHEMA_VERSION}
+        if version == 8:
+            try:
+                validate_simulation_schema(connection)
+            except RuntimeError as error:
+                report["valid"] = False
+                report["schema_error"] = str(error)
+        return report
     finally:
         connection.close()
 

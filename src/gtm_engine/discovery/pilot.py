@@ -81,8 +81,11 @@ def _norm_name(value: str) -> str:
 def _domain(value: str | None) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    parsed = urlsplit(value if "://" in value else f"https://{value}")
-    host = (parsed.hostname or "").lower().removeprefix("www.").rstrip(".")
+    try:
+        parsed = urlsplit(value if "://" in value else f"https://{value}")
+        host = (parsed.hostname or "").lower().removeprefix("www.").rstrip(".")
+    except ValueError:
+        return None
     return host or None
 
 
@@ -92,12 +95,7 @@ def _valid_website(value: str | None) -> bool:
     if not isinstance(value, str):
         return False
     has_scheme = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value) is not None
-    parsed = urlsplit(value if has_scheme else f"https://{value}")
-    try:
-        _ = parsed.port
-    except ValueError:
-        return False
-    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname) and not parsed.username and not parsed.password
+    return _safe_source_url(value if has_scheme else f"https://{value}")
 
 
 def _safe_source_url(value: Any) -> bool:
@@ -187,9 +185,10 @@ def build_pilot_report(
             seen.append((_norm_name(name), _domain(prior.get("company_website"))))
 
     for record in records:
+        website_valid = _valid_website(record.company_website)
         item = {
             "company_name": record.company_name,
-            "company_website": record.company_website,
+            "company_website": record.company_website if website_valid else None,
             "company_location": record.company_location,
             "discovery_source_url": record.evidence[0].source_url if record.evidence else None,
             "discovery_status": "needs_review",
@@ -205,7 +204,7 @@ def build_pilot_report(
             item["notes"] = item["notes"] or "Company identity is missing."
             report.unsupported_or_out_of_scope.append(item)
             continue
-        if not _valid_website(record.company_website):
+        if not website_valid:
             item["notes"] = item["notes"] or "Supplied website is invalid; it was not saved or normalized."
             report.needs_review.append(item)
             continue
@@ -271,7 +270,10 @@ def persist_pilot_report(report: PilotReport, db_path: str | Path, *, _transacti
             website = candidate.get("company_website")
             location = candidate.get("company_location")
             normalized_name = _norm_name(name)
-            domain = _domain(website)
+            website_valid = _valid_website(website)
+            if classification == "discovery_candidate" and not website_valid:
+                raise ValueError(f"Candidate has an invalid official website: {name}")
+            domain = _domain(website) if website_valid else None
             collision_in_batch = normalized_name in batch_names or (domain is not None and domain in batch_domains)
             existing = connection.execute(
                 "SELECT id FROM companies WHERE normalized_name = ? OR (? IS NOT NULL AND normalized_domain = ?) LIMIT 1",
@@ -284,8 +286,6 @@ def persist_pilot_report(report: PilotReport, db_path: str | Path, *, _transacti
                 skipped_reviews.append({"company_name": name, "status": "not_saved_identity_collision"})
                 continue
             evidence_items = candidate.get("evidence", [])
-            if classification == "discovery_candidate" and not _valid_website(website):
-                raise ValueError(f"Candidate has an invalid official website: {name}")
             if classification == "discovery_candidate" and not REQUIRED_CANDIDATE_EVIDENCE.issubset(
                 _evidence_claims(evidence_items)
             ):

@@ -37,17 +37,17 @@ def _parser() -> argparse.ArgumentParser:
         help="Explicitly persist an offline plan and Pending stage checkpoints; no stage is executed.",
     )
     _add_request_arguments(create)
-    create.add_argument("--database", required=True, help="Existing schema-v7 SQLite file; never auto-migrated.")
+    create.add_argument("--database", required=True, help="Existing schema-v8 SQLite file; never auto-migrated.")
     create.add_argument("--idempotency-key", help="Optional key to make this plan-creation request idempotent.")
     status = commands.add_parser("status", help="Read a persisted workflow by ID.")
     status.add_argument("workflow_id")
-    status.add_argument("--database", required=True, help="Existing schema-v7 SQLite file.")
+    status.add_argument("--database", required=True, help="Existing schema-v8 SQLite file.")
     resume = commands.add_parser("resume", help="Validate a checkpoint; requires an explicit stage input bundle to execute further work.")
     resume.add_argument("workflow_id")
-    resume.add_argument("--database", required=True, help="Existing schema-v7 SQLite file.")
+    resume.add_argument("--database", required=True, help="Existing schema-v8 SQLite file.")
     stop = commands.add_parser("stop", help="Record an idempotent cooperative stop request.")
     stop.add_argument("workflow_id")
-    stop.add_argument("--database", required=True, help="Existing schema-v7 SQLite file.")
+    stop.add_argument("--database", required=True, help="Existing schema-v8 SQLite file.")
     return parser
 
 

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..database import SCHEMA_VERSION
+from ..database import SCHEMA_VERSION, validate_simulation_schema
 from ..qualification.rules import load_rules
 from .coordinator import REPOSITORY_ROOT, STAGE_DEPENDENCIES, STAGE_ORDER, make_workflow_request
 from .models import ExecutionMode, StageId, WorkflowRequest, sanitize_message
@@ -78,6 +78,11 @@ def _connect_existing(path: str | Path) -> sqlite3.Connection:
             )
         if connection.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='workflow_stage_receipt_writer'").fetchone() is None:
             raise WorkflowPersistenceError("schema_version_mismatch", "This database lacks the reviewed v7 receipt guard.")
+        if version == 8:
+            try:
+                validate_simulation_schema(connection)
+            except RuntimeError as error:
+                raise WorkflowPersistenceError("schema_version_mismatch", str(error)) from error
         return connection
     except WorkflowPersistenceError:
         if connection is not None:
@@ -254,7 +259,7 @@ def persist_workflow_plan(
         connection.close()
 
 
-def _snapshot_ids(connection, stage_id, company_ids):
+def _snapshot_ids(connection, stage_id, company_ids, *, qualification_inputs_only=False):
     """Discovery owns company-level sources. Later stages also depend on project membership."""
     ids = _canonical_json(company_ids)
     scope = "company_id IN (SELECT value FROM json_each(?))"
@@ -263,6 +268,8 @@ def _snapshot_ids(connection, stage_id, company_ids):
         scope += " AND project_id IS NULL"
     else:
         projects = [row[0] for row in connection.execute(f"SELECT id FROM projects WHERE {scope} ORDER BY id", (ids,))]
+    if qualification_inputs_only:
+        scope += " AND contact_id IS NULL"
     evidence = [row[0] for row in connection.execute(f"SELECT id FROM source_evidence WHERE {scope} ORDER BY id", (ids,))]
     return projects, evidence
 
@@ -272,6 +279,8 @@ def _snapshot_fingerprint(
     company_ids: list[str],
     project_ids: list[str],
     evidence_ids: list[str],
+    *,
+    qualification_inputs_only: bool = False,
 ) -> str:
     """Fingerprint exact persisted company/project/evidence rows for a receipt."""
     groups: list[tuple[str, list[str]]] = [
@@ -288,7 +297,12 @@ def _snapshot_fingerprint(
             row = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (record_id,)).fetchone()
             if row is None:
                 raise WorkflowPersistenceError("stale_stage_snapshot", "A stage result record is no longer available.")
-            rows.append(dict(row))
+            record = dict(row)
+            if qualification_inputs_only and table == "companies":
+                # Later review writes its decision fields and timestamp independently.
+                for field in ("qualification_status", "qualification_reason", "updated_at"):
+                    del record[field]
+            rows.append(record)
         snapshot[table] = rows
     companies = set(company_ids)
     projects = {row["id"]: row for row in snapshot["projects"]}
@@ -361,12 +375,17 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str, *, check_sour
                         or row["stage_status"] != receipt["outcome_status"]):
                     raise ValueError("service result does not match its immutable receipt")
                 outcome = json.loads(receipt["outcome_json"])
+                if not isinstance(outcome, dict) or outcome.get("snapshot_scope") not in {None, "qualification_inputs"}:
+                    raise ValueError("invalid snapshot scope")
+                qualification_inputs_only = outcome.get("snapshot_scope") == "qualification_inputs"
                 record_ids = json.loads(receipt["record_ids_json"])
                 evidence_ids = json.loads(receipt["evidence_ids_json"])
                 company_ids = json.loads(receipt["snapshot_company_ids_json"])
                 project_ids = json.loads(receipt["snapshot_project_ids_json"])
                 snapshot_evidence_ids = json.loads(receipt["snapshot_evidence_ids_json"])
-                if check_sources and (project_ids, snapshot_evidence_ids) != _snapshot_ids(connection, row["stage_id"], company_ids):
+                if check_sources and (project_ids, snapshot_evidence_ids) != _snapshot_ids(
+                    connection, row["stage_id"], company_ids, qualification_inputs_only=qualification_inputs_only,
+                ):
                     raise ValueError("snapshot membership changed")
                 if not set(evidence_ids).issubset(snapshot_evidence_ids):
                     raise ValueError("result evidence missing")
@@ -376,7 +395,8 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str, *, check_sour
                 elif record_ids != company_ids:
                     raise ValueError("result company mismatch")
                 current_snapshot = _snapshot_fingerprint(
-                    connection, company_ids, project_ids, snapshot_evidence_ids
+                    connection, company_ids, project_ids, snapshot_evidence_ids,
+                    qualification_inputs_only=qualification_inputs_only,
                 ) if check_sources else receipt["snapshot_fingerprint"]
                 if (not isinstance(outcome, dict) or outcome.get("stage_id") != row["stage_id"]
                         or outcome.get("service_name") != receipt["service_name"]

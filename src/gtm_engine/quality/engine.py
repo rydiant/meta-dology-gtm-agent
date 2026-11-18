@@ -169,10 +169,12 @@ def _project_record(company_id: str, project: dict[str, Any], evidence: list[dic
 
 
 def _assess_contact(connection, company: dict[str, Any], contact: dict[str, Any], evidence: list[dict[str, Any]],
-                    duplicate: tuple[str, str] | None) -> QARecord:
+                    duplicate: tuple[str, str] | None, *, qualification_current: bool) -> QARecord:
     issues: list[QAIssue] = []
     contact_evidence = [row for row in evidence if row.get("contact_id") == contact["id"]]
     source_ids = [row["id"] for row in contact_evidence if row.get("id")]
+    if not qualification_current:
+        issues.append(_issue("QUALIFICATION_NOT_APPROVED", NEEDS_REVIEW, "The contact's company has no current Qualified approval."))
     if not contact.get("full_name"):
         issues.append(_issue("MISSING_CONTACT_NAME", NEEDS_REVIEW, "Contact name is missing."))
     if not contact.get("job_title"):
@@ -333,13 +335,15 @@ def assess_company(company_id: str, *, db_path: str | Path) -> tuple[QARecord, t
             qualification_approved = _has_current_qualified_decision(company_id, db_path=db_path)
         except (sqlite3.OperationalError, ValueError, KeyError, json.JSONDecodeError):
             qualification_approved = False
-        if not qualification_approved or company.get("qualification_status") != "Qualified":
+        qualification_current = qualification_approved and company.get("qualification_status") == "Qualified"
+        if not qualification_current:
             issues.append(_issue("QUALIFICATION_NOT_APPROVED", NEEDS_REVIEW, "No current, evidence-bound authenticated Qualified approval is established."))
         elif not can_discover_contacts(company_id, db_path=db_path):
             issues.append(_issue("PRODUCTION_AUTHORIZATION_UNAVAILABLE", NEEDS_REVIEW, "Production contact/export authorization remains deny-all."))
         company_record = _record("company", company_id, company_id, issues, sources, snapshot,
                                  approved=bool(qualification_approved and has_project and not issues))
-        contact_records = tuple(_assess_contact(connection, company, contact, evidence, contact_flags.get(contact["id"]))
+        contact_records = tuple(_assess_contact(connection, company, contact, evidence, contact_flags.get(contact["id"]),
+                                                qualification_current=qualification_current)
                                 for contact in snapshot["contacts"])
         return company_record, tuple(project_records), contact_records
 
