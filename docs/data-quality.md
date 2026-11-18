@@ -2,7 +2,7 @@
 
 ## Scope and current boundary
 
-The gtm_engine.quality package evaluates existing SQLite company, project, contact, email candidate, verification, and provenance records. Assessment is deterministic and read-only. It never changes source data, creates contacts, exports CSV, calls a provider, or approves a record. Task 9.2 CSV export is not implemented.
+The gtm_engine.quality package evaluates existing SQLite company, project, contact, email candidate, verification, and provenance records. Assessment is deterministic and read-only. It never changes source data, creates contacts, calls a provider, or approves a record. The separate `gtm_engine.export` package consumes fresh QA assessments to write local CSVs; it does not change the source database or import into a CRM. See [`csv-export.md`](csv-export.md).
 
 QA outcomes are EXPORT_READY, NEEDS_REVIEW, and NOT_ELIGIBLE. Missing or conflicting evidence produces review. A definitive policy failure can produce NOT_ELIGIBLE. Every result includes stable issue codes, source row identifiers, and a snapshot fingerprint. The fingerprint supports change detection; it is not an authorization token.
 
@@ -44,4 +44,4 @@ Stable codes include MISSING_COMPANY_NAME, MISSING_COMPANY_DOMAIN, MISSING_COMPA
 
 The implementation includes fictional disposable-database fixtures and an authorization-mocked positive company path for tests only. Production authorization remains disabled. The existing 18-company dataset is only evaluated read-only; no record is promoted. See the final Task 9.1 audit report for actual counts and test results.
 
-Before production readiness can be enabled, the project needs a trusted human identity and permission system for qualification and email ownership approval, a reviewed evidence capture process, explicit policy for employment/evidence currency, and independently reviewed export authorization. Task 9.2 should implement a sanitized, allowlisted CSV export that consumes only the live eligibility query.
+Before production readiness can be enabled, the project needs a trusted human identity and permission system for qualification and email ownership approval, a reviewed evidence capture process, explicit policy for employment/evidence currency, and independently reviewed export authorization. The Task 9.2 export service now writes sanitized, allowlisted local CSV reports from the live eligibility query, but production-ready company/contact rows remain blocked by those authorization requirements.
