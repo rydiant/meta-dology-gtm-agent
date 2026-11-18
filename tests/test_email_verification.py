@@ -489,7 +489,7 @@ class EmailVerificationTests(unittest.TestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], company["id"])
             self.assertEqual(connection.execute("SELECT id FROM contacts").fetchone()[0], contact["id"])
             evidence = connection.execute(
@@ -560,7 +560,7 @@ class EmailVerificationTests(unittest.TestCase):
             )
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(connection.execute("SELECT id FROM contacts").fetchone()[0], contact["id"])
             self.assertEqual(connection.execute("SELECT id FROM email_enrichment_candidates").fetchone()[0], candidate_id)
             self.assertEqual(connection.execute("SELECT id FROM qualification_review_requests").fetchone()[0], review_id)
@@ -590,7 +590,7 @@ class EmailVerificationTests(unittest.TestCase):
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v4'").fetchone())
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
 
 
 if __name__ == "__main__":

@@ -476,11 +476,13 @@ def create_workflow_step(
     record_id, timestamp = _new_id(), utc_timestamp(now)
     with connect_database(db_path) as connection:
         run = connection.execute(
-            "SELECT company_id, workflow_status FROM workflow_runs WHERE id = ?",
+            "SELECT company_id, workflow_status, workflow_name FROM workflow_runs WHERE id = ?",
             (workflow_run_id,),
         ).fetchone()
         if run is None:
             raise ValueError(f"Workflow run not found: {workflow_run_id}")
+        if run["workflow_name"] == "gtm_orchestrator":
+            raise ValueError("Orchestrator stages must use workflow_stage_checkpoints.")
         if run["company_id"] is not None and run["company_id"] != company_id:
             raise ValueError("Workflow step company does not match the workflow run company.")
         if run["workflow_status"] == "Completed":
@@ -709,6 +711,9 @@ def resume_workflow(
         run = connection.execute("SELECT * FROM workflow_runs WHERE id = ?", (workflow_run_id,)).fetchone()
         if run is None:
             raise ValueError(f"Workflow run not found: {workflow_run_id}")
+        if run["workflow_name"] == "gtm_orchestrator":
+            return {"workflow_run": dict(run), "step": None, "can_resume": False,
+                    "reason": "workflow_level_checkpoint_store_required"}
         if run["workflow_status"] == "Completed":
             return {"workflow_run": dict(run), "step": None, "can_resume": False, "reason": "already_completed"}
         step = connection.execute(

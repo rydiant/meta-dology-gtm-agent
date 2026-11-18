@@ -44,6 +44,7 @@ class ErrorCategory(StrEnum):
     EVIDENCE_INSUFFICIENT = "evidence_insufficient"
     CONTRACT_MISMATCH = "contract_mismatch"
     INTERNAL_ERROR = "unexpected_internal_error"
+    PERSISTENCE_ERROR = "persistence_error"
 
 
 _STATES = {

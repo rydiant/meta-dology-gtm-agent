@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document records the architecture audit and future workflow. Task 10.2 has since added shared contracts, an in-memory dry-run planner, and a blocker-only production coordinator; those additions do not execute an end-to-end company campaign. The CLI remains dry-run only. Skills are instruction files for Codex; they are not executable pipeline stages. Deepline catalog metadata is not a Python integration.
+This document records the architecture audit and future workflow. Task 10.2 added shared contracts and a blocker-only coordinator; Phase 10.3 added explicitly persisted offline plans, status inspection, checkpoint validation, resume checks, and cooperative stop requests. Neither task executes business stages or an end-to-end campaign. Skills are instruction files for Codex; they are not executable pipeline stages. Deepline catalog metadata is not a Python integration.
 
 Business facts and ICP qualification remain governed by [`business-context.md`](business-context.md). Paid execution remains $0 by default under [`AGENTS.md`](../AGENTS.md). Current production qualification, contact, enrichment, verification, and completed-export authorization boundaries remain deny-all.
 
@@ -20,7 +20,7 @@ flowchart LR
   ENRICH --> VERIFY[Independent email verification]
   VERIFY --> QA[Fresh Data QA]
   QA --> EXPORT[Allowlisted CSV export]
-  ORCH <--> WF[(workflow_runs / workflow_steps)]
+  ORCH <--> WF[(workflow_runs / workflow_orchestration / workflow_stage_checkpoints)]
   DISC -. source records .-> DB[(SQLite records and evidence)]
   RESEARCH -. source records .-> DB
   QUAL -. proposal only .-> DB
@@ -74,13 +74,13 @@ Important contract boundaries:
 - Enrichment expects an existing eligible contact and per-run authorization; it stores candidate emails rather than changing contact email fields. Enrichment attempt data is not a verification input authorization.
 - Verification reads the Phase 7 candidate and creates independent verification history. Its production provider, price, authorization, and shared campaign spending path are unavailable. A provider result cannot substitute for person/employer/email-ownership approval.
 - QA reads the saved evidence model and revalidates qualification/contact/verification readiness. It does not consume stage return values directly. Export consumes fresh QA results and the current queue, not workflow state.
-- There is no common typed `WorkflowContext`, run-level idempotency key across stages, cancellation token, stage registry, provider adapter interface shared across all phases, or campaign-wide budget ledger.
+- There is no common typed `WorkflowContext`, run-level idempotency across stage execution, append-only orchestration event log, execution-capable shared provider adapter, or campaign-wide budget ledger. Schema-v6 persists offline plans and a cooperative cancellation flag only.
 
 Thus only local components can be called directly today. Real research is not available end-to-end: company search execution is blocked; project and people research have only disabled/fixture provider implementations; enrichment and verification have no enabled production adapter and remain authorization-blocked. No supported workflow can reach a completed export with live data.
 
 ## Workflow state machine — proposed
 
-Use existing states `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. A run has a required stage plan and one company-scoped step per stage; campaign-level steps (discovery, budget allocation, final bundle publication) should use a distinct scope or a new schema that supports nullable company IDs per step. Existing `workflow_steps.company_id` is `NOT NULL`, so current tables cannot cleanly represent a discovery step before any company exists. Do not insert a fabricated/sentinel company ID to work around this; represent campaign scope explicitly in a reviewed future schema/design.
+Use existing states `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. Legacy `workflow_steps.company_id` is `NOT NULL` and remains reserved for company-scoped records. Schema v6 adds separate workflow-level `workflow_stage_checkpoints`, so discovery can be represented before any company exists without a fabricated/sentinel ID. These checkpoints persist plans only; execution and campaign budget stages remain future work.
 
 | Current step state | Allowed next state | Conditions |
 |---|---|---|
@@ -97,29 +97,13 @@ Proposed execution order: create run and inputs fingerprint; discover organizati
 
 **Duplicates and idempotency:** Use a unique workflow/run idempotency key tied to immutable input/config fingerprints, plus per-stage keys tied to entity ID, stage version, exact evidence fingerprint, provider/tool ID, and authorization scope. Existing workflow uniqueness is `(workflow_run_id, company_id, step_name)` and `(workflow_run_id, company_id, step_order)` only; it does not prevent duplicate campaigns or external side effects across runs. A restart must query provider/attempt history where available and otherwise stop for review.
 
-**Cancellation:** A safe stop is a persisted cancellation request observed between stages and before any provider invocation. Do not interrupt an in-flight paid call and assume it was not billed. Reconcile its result/cost or retain the reservation and route to review. Cancellation is not currently a workflow status; represent it through an explicit event/reason in a future version rather than overloading `Failed` or `Completed`.
+**Cancellation:** Phase 10.3 records a persisted cooperative stop request. A future executor must observe it between stages and before any provider invocation. Do not interrupt an in-flight paid call and assume it was not billed. Reconcile its result/cost or retain the reservation and route to review. The legacy run-status constraint has no `Cancelled` value; the current CLI derives effective `Cancelled` from the monotonic cancellation flag while preserving the stored Needs Review status.
 
 ## CLI status
 
-Task 10.2 implements `python -m gtm_engine.workflow --help` and the dry-run command shown below. These commands create an in-memory plan only. The following status/resume/cancel commands remain a **design only** and do not work until later tasks implement them:
+Task 10.2 implements help and in-memory dry-run. Phase 10.3 adds explicit `create-plan`, `status`, `resume`, and `stop` commands for local schema-v6 databases; see the [implementation guide](main-orchestrator-implementation.md) for exact syntax. These commands do not enable business-stage execution. Authenticated operator access and execution-capable resume remain a **design only**.
 
-```powershell
-# Proposed: create a non-live run from the approved rules file
-python -m gtm_engine.orchestrator run `
-  --geography "United States" `
-  --icp-config config/qualification-rules.json `
-  --target-companies 25 `
-  --dry-run
-
-# Proposed: inspect durable status or request a safe stop
-python -m gtm_engine.orchestrator status --workflow-id <id>
-python -m gtm_engine.orchestrator cancel --workflow-id <id>
-
-# Proposed: resume only after safe checkpoint and current checks pass
-python -m gtm_engine.orchestrator resume --workflow-id <id>
-```
-
-CLI requirements: dry-run is default; paid/live execution is an explicit separate option that still requires trusted run authorization and code-level budget checks; never accept `--authorized`, `--reviewed`, a reviewer identity, a final qualification result, or arbitrary provider cost as proof of approval. Status output should redact private evidence and contacts. A CLI command can request cancellation but must not delete history or force-reset steps.
+Future CLI requirements: any live execution option would require separately verified trusted run authorization and code-level budget checks; never accept `--authorized`, `--reviewed`, a reviewer identity, a final qualification result, or arbitrary provider cost as proof of approval. Status output must minimize private evidence and contact data. A stop request must not delete history or force-reset steps.
 
 ## Authorization and shared spending boundary
 
@@ -187,24 +171,24 @@ These are sequencing suggestions, not approved implementation or deployment acti
 
 ### Task 10.2 — Contracts and orchestration core (foundation implemented)
 
-Implemented: typed request/geography/configuration/mode/stage/outcome/error/review contracts, stage order/dependencies, non-persisting dry-run planner and CLI, blocker-only production response, and stage output-shape checks. Not implemented: execution-capable service adapters, database persistence, run/stage idempotency, event/checkpoint history, cancellation/resume, and campaign budget. Reconcile campaign-level steps with current non-null `workflow_steps.company_id` before adding orchestration writes. Preserve current authorization gates.
+Implemented: typed request/geography/configuration/mode/stage/outcome/error/review contracts, stage order/dependencies, non-persisting dry-run planner and CLI, blocker-only production response, and stage output-shape checks. Phase 10.3 separately adds offline-plan persistence and recovery checks. Not implemented: execution-capable service adapters, trusted stage completion, append-only run event history, authenticated production resume/cancellation, and campaign budget. Preserve current authorization gates.
 
-### Task 10.3 — Stage adapters and review pauses
+### Task 10.3 — Persistent checkpoints, resume validation, and safe stop (foundation implemented)
 
-Add explicit adapters for existing discovery, research, qualification proposal, human review handoff, contact, enrichment, verification, QA, and export services. Adapter code must convert contracts without inventing facts. Production connectors remain disabled unless their own auth, evidence and budget prerequisites are independently met. Human approval must remain an external trusted boundary, never an AI stage.
+Implemented: additive schema-v6 migration with workflow-level stage checkpoints, explicit offline plan persistence, configuration/plan fingerprints, optional idempotency keys, status reads, safe plan metadata, fail-closed resume checks, and cooperative stop requests. No stage can be persisted Completed because no trusted executor is connected. See [`main-orchestrator-implementation.md`](main-orchestrator-implementation.md). The populated pilot database was not migrated.
 
-### Task 10.4 — Safe persistence, resume, budgets, and CLI
+### Task 10.4 — Stage adapters and review pauses
 
-Implement a versioned orchestration migration only after a separate migration review; add atomic claims, stage event history, campaign ledger/reservations, authenticated status/cancel/resume controls, provider reconciliation, stale-snapshot invalidation, and proposed CLI. Add crash/concurrency/authorization tests. Resume only from checkpoints whose current evidence, rules, approval, and budget still validate.
+Add explicit adapters for existing discovery, research, qualification proposal, human review handoff, contact, enrichment, verification, QA, and export services. Adapter code must convert contracts without inventing facts. Production connectors remain disabled unless their own auth, evidence, and budget prerequisites are independently met. Human approval must remain an external trusted boundary, never an AI stage.
 
 ### Task 10.5 — End-to-end synthetic validation and readiness review
 
-Run the synthetic end-to-end suite; audit privacy, data lineage, bundle publication, security, backup/restore, concurrency, and Git ignore rules. Perform only a read-only pilot assessment first. A real provider/CRM pilot requires a separate explicit run authorization and readiness review; this design grants neither.
+Add atomic stage claims, durable event history, authenticated operator controls, provider reconciliation, shared campaign budget reservations, crash/concurrency/authorization coverage, and synthetic end-to-end validation. Audit privacy, data lineage, bundle publication, backup/restore, and Git ignore rules. Perform only a read-only pilot assessment first. A real provider/CRM pilot requires separate explicit run authorization and readiness review; this design grants neither.
 
 ## Live-readiness blockers
 
-- A limited in-memory planner/coordinator exists, but no execution-capable service adapters, persistent orchestrator, run-level event history, or end-to-end idempotency exists. Its CLI supports help and dry-run only.
-- Existing workflow tables are generic step/checkpoint storage; they do not execute work, persist stage event history, represent campaign-level discovery cleanly, guarantee cross-run dedupe, or enforce authorization. Resume returns a claim/checkpoint only.
+- A limited in-memory planner and a persistent offline-plan/checkpoint store exist, but there are no execution-capable service adapters or run-level append-only event history. Resume validates saved state and blocks because no stage executor is supported.
+- Existing company-scoped `workflow_steps` remain unchanged. Schema v6 adds company-independent orchestration stage checkpoints but does not execute work, provide authenticated operator identity, or authorize business actions. Optional idempotency keys protect only plan creation; there is no end-to-end stage idempotency.
 - Company discovery CLI/provider access is blocked by unresolved cost semantics, missing budget controller and disabled live flag.
 - Project research and contact discovery lack enabled real-source/provider adapters.
 - No verified human authentication provider, authenticated reviewer UI, or production qualification/Contact Discovery authorization exists.

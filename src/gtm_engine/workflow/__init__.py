@@ -24,6 +24,14 @@ from .models import (
     WorkflowState,
     output_contract_errors,
 )
+from .persistence import (
+    WorkflowPersistenceError,
+    get_workflow_status,
+    persist_workflow_plan,
+    request_workflow_stop,
+    resume_workflow,
+    save_safe_checkpoint,
+)
 
 __all__ = [
     "ErrorCategory", "ExecutionMode", "ICPConfigurationReference", "ReviewRequiredResult",
@@ -31,4 +39,6 @@ __all__ = [
     "WorkflowCoordinator", "WorkflowError", "WorkflowRequest", "WorkflowResult", "WorkflowState",
     "STAGE_DEPENDENCIES", "STAGE_ORDER", "make_workflow_request", "output_contract_errors",
     "ALLOWED_TRANSITIONS", "transition_stage",
+    "WorkflowPersistenceError", "persist_workflow_plan", "get_workflow_status",
+    "save_safe_checkpoint", "resume_workflow", "request_workflow_stop",
 ]
