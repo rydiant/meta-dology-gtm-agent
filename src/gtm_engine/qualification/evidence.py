@@ -36,6 +36,7 @@ def index_reviewed_facts(
             continue
         if (
             row.get("company_id") != company_id
+            or row.get("evidence_type") == "offline_source_capture"
             or not valid_http_url(row.get("source_url"))
             or not isinstance(row.get("claim_supported"), str)
             or not row["claim_supported"].strip()

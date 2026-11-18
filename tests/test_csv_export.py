@@ -12,12 +12,13 @@ import tempfile
 import unittest
 import uuid
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from gtm_engine.contacts.evidence import EMPLOYMENT_FRESHNESS_DAYS
 from gtm_engine.database import connect_database, initialize_database
 from gtm_engine.export import EXPORT_FILES, ExportSnapshotChanged, export_csvs
 from gtm_engine.export.csv_utils import safe_cell
@@ -327,6 +328,26 @@ class CsvExportTests(unittest.TestCase):
                 with self.authorize_only_for_test():
                     result = export_csvs(db_path=self.db, output_dir=self.out)
                 self.assertEqual(result.row_counts["verified_contacts.csv"], 0)
+
+    def test_stale_employment_blocks_export_of_previously_eligible_contact(self):
+        company, _ = self.make_ready_company()
+        contact, _ = self.add_contact_and_candidate(company)
+        with self.authorize_only_for_test():
+            original = export_csvs(db_path=self.db, output_dir=self.out)
+            self.assertEqual(original.row_counts["verified_contacts.csv"], 1)
+
+            stale_date = datetime.now(timezone.utc).date() - timedelta(days=EMPLOYMENT_FRESHNESS_DAYS + 1)
+            with connect_database(self.db) as connection:
+                connection.execute(
+                    "UPDATE source_evidence SET published_at=? WHERE contact_id=? AND evidence_type='contact_employment'",
+                    (stale_date.isoformat(), contact["id"]),
+                )
+
+            result = export_csvs(db_path=self.db, output_dir=self.out)
+        self.assertEqual(result.row_counts["verified_contacts.csv"], 0)
+        self.assertEqual(self.read_csv(self.out / "verified_contacts.csv"), [])
+        review = self.read_csv(self.out / "needs_review.csv")
+        self.assertTrue(any("CONTACT_EMPLOYMENT_UNVERIFIED" in json.loads(row["issue_codes_json"]) for row in review))
 
     def test_missing_candidate_provenance_routes_contact_to_review(self):
         company, _ = self.make_ready_company()

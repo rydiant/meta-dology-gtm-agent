@@ -12,7 +12,7 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +25,7 @@ from gtm_engine.verification.authorization import fingerprint_scope
 from gtm_engine.verification.decision import decide_advancement
 from gtm_engine.verification.eligibility import load_candidate_context, validate_candidate_context
 from gtm_engine.verification.history import read_verification_history
+from gtm_engine.verification.identity import EMPLOYMENT_FRESHNESS_DAYS
 from gtm_engine.verification.models import (
     BudgetReservation, ProviderVerificationResponse, VerificationAuthorization,
 )
@@ -236,20 +237,25 @@ class EmailVerificationTests(unittest.TestCase):
         self.assertEqual(len(adapter.calls), 1)
 
     def test_stale_employment_and_missing_email_ownership_hold_or_block(self):
-        old = date.today() - timedelta(days=366)
+        old = datetime.now(timezone.utc).date() - timedelta(days=EMPLOYMENT_FRESHNESS_DAYS + 1)
         _, stale = self.make_candidate("Frank Northstar", "frank@northstar.example.test", employment_date=old)
         _, no_owner = self.make_candidate("Gray Northstar", "gray@northstar.example.test", email_evidence=False)
         stale_adapter = SyntheticVerifier(self.provider_response("frank@northstar.example.test"))
         stale_result = self.call_as_synthetic_authorized(stale, stale_adapter)
         self.assertEqual(stale_result["status"], "blocked")
+        self.assertIn("employment_evidence_stale", stale_result["reason"].split(";"))
+        self.assertEqual(stale_result["provider_invocations"], 0)
+        self.assertFalse(stale_result["eligible_for_policy_approval"])
         self.assertEqual(stale_adapter.calls, [])
         context = load_candidate_context(no_owner, db_path=self.db)
         self.assertTrue(validate_candidate_context(context)[0])
         self.assertEqual(context["identity_assessment"].status, "Needs Review")
         adapter = SyntheticVerifier(self.provider_response("gray@northstar.example.test"))
         result = self.call_as_synthetic_authorized(no_owner, adapter)
+        self.assertEqual(result["status"], "completed")
         self.assertEqual(result["verification_status"], "Valid")
         self.assertEqual(result["decision_status"], "Needs Review")
+        self.assertFalse(result["eligible_for_policy_approval"])
 
     def test_provider_timeout_and_malformed_response_produce_unknown_without_retry(self):
         email = "harper@northstar.example.test"
@@ -489,7 +495,7 @@ class EmailVerificationTests(unittest.TestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertEqual(connection.execute("SELECT id FROM companies").fetchone()[0], company["id"])
             self.assertEqual(connection.execute("SELECT id FROM contacts").fetchone()[0], contact["id"])
             evidence = connection.execute(
@@ -560,7 +566,7 @@ class EmailVerificationTests(unittest.TestCase):
             )
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertEqual(connection.execute("SELECT id FROM contacts").fetchone()[0], contact["id"])
             self.assertEqual(connection.execute("SELECT id FROM email_enrichment_candidates").fetchone()[0], candidate_id)
             self.assertEqual(connection.execute("SELECT id FROM qualification_review_requests").fetchone()[0], review_id)
@@ -590,7 +596,7 @@ class EmailVerificationTests(unittest.TestCase):
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v4'").fetchone())
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
 
 
 if __name__ == "__main__":

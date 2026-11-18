@@ -15,10 +15,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..database import SCHEMA_VERSION, validate_simulation_schema
+from ..database import SCHEMA_VERSION, validate_schema_guards
 from ..qualification.rules import load_rules
 from .coordinator import REPOSITORY_ROOT, STAGE_DEPENDENCIES, STAGE_ORDER, make_workflow_request
 from .models import ExecutionMode, StageId, WorkflowRequest, sanitize_message
+
+_MIN_WORKFLOW_SCHEMA_VERSION = 8
 
 
 class WorkflowPersistenceError(RuntimeError):
@@ -70,19 +72,18 @@ def _connect_existing(path: str | Path) -> sqlite3.Connection:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version != SCHEMA_VERSION:
+        if not _MIN_WORKFLOW_SCHEMA_VERSION <= version <= SCHEMA_VERSION:
             connection.close()
             raise WorkflowPersistenceError(
                 "schema_version_mismatch",
-                f"Workflow persistence requires schema version {SCHEMA_VERSION}; the selected database must be migrated separately.",
+                f"Workflow persistence requires a supported schema at v{_MIN_WORKFLOW_SCHEMA_VERSION} or later. Migrations are separate.",
             )
         if connection.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='workflow_stage_receipt_writer'").fetchone() is None:
             raise WorkflowPersistenceError("schema_version_mismatch", "This database lacks the reviewed v7 receipt guard.")
-        if version == 8:
-            try:
-                validate_simulation_schema(connection)
-            except RuntimeError as error:
-                raise WorkflowPersistenceError("schema_version_mismatch", str(error)) from error
+        try:
+            validate_schema_guards(connection, version)
+        except RuntimeError as error:
+            raise WorkflowPersistenceError("schema_version_mismatch", str(error)) from error
         return connection
     except WorkflowPersistenceError:
         if connection is not None:

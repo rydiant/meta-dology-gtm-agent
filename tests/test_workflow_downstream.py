@@ -564,7 +564,11 @@ class SimulatedBudgetTests(unittest.TestCase):
             receipt[4] = persistence._canonical_json(outcome)
             return tuple(receipt)
 
-        with patch.object(persistence, "SCHEMA_VERSION", 7), patch.object(execution, "_make_receipt", side_effect=v7_snapshot):
+        with (
+            patch.object(persistence, "SCHEMA_VERSION", 7),
+            patch.object(persistence, "_MIN_WORKFLOW_SCHEMA_VERSION", 7),
+            patch.object(execution, "_make_receipt", side_effect=v7_snapshot),
+        ):
             plan = persist_workflow_plan(legacy, make_workflow_request(geography="Texas", target_company_count=1))
             workflow_id = plan["workflow_id"]
             prior = execute_workflow_stage(
@@ -592,7 +596,7 @@ class SimulatedBudgetTests(unittest.TestCase):
         initialize_database(legacy)
         self.assertEqual(get_workflow_status(legacy, workflow_id)["stage_receipts"], prior)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertIsNotNone(connection.execute("SELECT id FROM companies WHERE id=?", (fixture_organization["id"],)).fetchone())
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")

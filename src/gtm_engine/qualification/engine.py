@@ -96,6 +96,12 @@ def evaluate_qualification(
 
     rule_results = {**company_rules, "projects": project_results}
     proposed_status, qualifying_project_ids = decide_qualification(company_rules, project_results)
+    if any(row.get("company_id") == company["id"] and row.get("evidence_type") == "offline_source_capture"
+           for row in evidence):
+        # Captures need their own trusted review. Legacy assertions cannot promote
+        # a company whose evaluation now includes pending capture revisions.
+        proposed_status, qualifying_project_ids = "Needs Review", []
+        missing.append("Current source captures require independent verification before determining a qualification outcome.")
     status = "Needs Review"
     missing.append("Authenticated human review and run-specific authorization are not implemented; caller assertions cannot finalize this outcome.")
     evidence_ids, evidence_urls = collect_evidence(rule_results)

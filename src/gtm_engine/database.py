@@ -9,7 +9,7 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 _SIMULATION_SCHEMA = {
     ("table", "workflow_simulated_budgets"),
@@ -24,6 +24,18 @@ _SIMULATION_SCHEMA = {
     ("trigger", "workflow_simulated_operation_reserve"),
     ("trigger", "workflow_simulated_operation_reconcile"),
 }
+_CAPTURE_SCHEMA = {
+    ("table", "evidence_capture_revisions"),
+    ("table", "evidence_capture_observations"),
+    ("trigger", "evidence_capture_observation_validate_insert"),
+    ("trigger", "evidence_capture_observation_no_update"),
+    ("trigger", "evidence_capture_observation_no_delete"),
+    ("trigger", "evidence_capture_validate_insert"),
+    ("trigger", "evidence_capture_no_update"),
+    ("trigger", "evidence_capture_no_delete"),
+    ("trigger", "evidence_capture_citation_no_update"),
+    ("trigger", "evidence_capture_citation_no_replace"),
+}
 
 
 def validate_simulation_schema(connection: sqlite3.Connection) -> None:
@@ -32,6 +44,21 @@ def validate_simulation_schema(connection: sqlite3.Connection) -> None:
     )}
     if not _SIMULATION_SCHEMA <= installed:
         raise RuntimeError("Schema v8 is missing required simulation ledger tables or guards.")
+
+
+def validate_capture_schema(connection: sqlite3.Connection) -> None:
+    installed = {tuple(row) for row in connection.execute(
+        "SELECT type, name FROM sqlite_schema WHERE name GLOB 'evidence_capture_*'"
+    )}
+    if not _CAPTURE_SCHEMA <= installed:
+        raise RuntimeError("Schema v9 is missing required evidence capture storage or guards.")
+
+
+def validate_schema_guards(connection: sqlite3.Connection, version: int) -> None:
+    if version >= 8:
+        validate_simulation_schema(connection)
+    if version >= 9:
+        validate_capture_schema(connection)
 
 
 def _database_path(path: str | Path | None = None) -> Path:
@@ -111,8 +138,7 @@ def initialize_database(path: str | Path | None = None) -> Path:
                         f"Unsupported database schema version {version}; latest supported is {SCHEMA_VERSION}."
                     )
                 if version == SCHEMA_VERSION:
-                    if version == 8:
-                        validate_simulation_schema(connection)
+                    validate_schema_guards(connection, version)
                     return db_path
                 next_version = version + 1
                 migration = SCHEMA_PATH
@@ -122,8 +148,7 @@ def initialize_database(path: str | Path | None = None) -> Path:
                         raise RuntimeError(f"Missing database migration for schema version {next_version}.")
                     migration = migrations[0]
                 _apply_schema_sql(connection, migration.read_text(encoding="utf-8"))
-                if next_version == 8:
-                    validate_simulation_schema(connection)
+                validate_schema_guards(connection, next_version)
                 connection.execute(f"PRAGMA user_version = {next_version}")
                 connection.commit()
     except sqlite3.OperationalError as error:
