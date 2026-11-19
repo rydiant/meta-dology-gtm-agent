@@ -94,7 +94,7 @@ class SchemaAndPersistenceTests(DatabaseTestCase):
                 with self.assertRaisesRegex(sqlite3.OperationalError, "SQLite migration lock") as error:
                     initialize_database(self.db_path)
             self.assertEqual(error.exception.__cause__.sqlite_errorcode, sqlite3.SQLITE_BUSY)
-            self.assertEqual(held.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(held.execute("PRAGMA user_version").fetchone()[0], 11)
 
     def test_initialization_and_reinitialization_preserve_records(self) -> None:
         company = self.company()
@@ -149,7 +149,7 @@ with patch.object(database, "connect_database", observed_connection):
                 stdout, stderr = worker.communicate(timeout=12)
                 self.assertEqual(worker.returncode, 0, stdout + stderr)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(get_company(company["id"], db_path=legacy), company)

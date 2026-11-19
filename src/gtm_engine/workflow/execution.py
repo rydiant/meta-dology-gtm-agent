@@ -148,8 +148,10 @@ def _make_receipt(connection, workflow_id, stage_id, result):
     service_name = _SERVICE_NAMES[stage_id]
     outcome_status = result.status
     company_ids, record_ids, evidence_ids = result.company_ids, result.record_ids, result.evidence_ids
+    separate_pilot_evidence = connection.execute("PRAGMA user_version").fetchone()[0] >= 11
     snapshot_project_ids, snapshot_evidence_ids = _snapshot_ids(
         connection, stage_id.value, company_ids, qualification_inputs_only=True,
+        exclude_pilot_captures=separate_pilot_evidence,
     )
     snapshot_fingerprint = _snapshot_fingerprint(
         connection, company_ids, snapshot_project_ids, snapshot_evidence_ids, qualification_inputs_only=True,
@@ -158,7 +160,7 @@ def _make_receipt(connection, workflow_id, stage_id, result):
         **result.details,
         "source_trust": "caller_supplied_offline",
         "source_urls_fetched": False,
-        "snapshot_scope": "qualification_inputs",
+        "snapshot_scope": "workflow_inputs" if separate_pilot_evidence else "qualification_inputs",
         "stage_id": stage_id.value,
         "service_name": service_name,
         "record_ids": record_ids,

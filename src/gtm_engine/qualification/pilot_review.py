@@ -243,24 +243,30 @@ class PilotReviewService:
     def has_current_approval(self, company_id: str, *, approval_id: str) -> bool:
         """Readiness check for this review only. It conveys no downstream authorization."""
         with _connection(self.db_path, minimum_schema=10) as connection:
-            event = _latest(connection, company_id)
-            if event is None or event["decision"] != "Approved" or event["id"] != approval_id:
-                return False
-            try:
-                request = _request(connection, event["request_id"])
-                packet = self._current_packet(connection, request)
-                reference = event["evidence_verification_ref"]
-                digest = _command(request, "Approved", event["reason"], verification_ref=reference)
-                grant = ReviewerGrant(event["issuer"], event["subject"], event["audience"],
-                                      ReviewerRole(event["reviewer_role"]), event["grant_id"],
-                                      event["valid_from"], event["valid_until"])
-                if not _time(grant.valid_from) <= _time(event["decided_at"]) < _time(grant.valid_until):
-                    return False
-            except (ValueError, StaleReviewRequest):
-                return False
-            return (event["revision"] == request["prior_revision"] + 1
-                    and event["command_fingerprint"] == digest and self._valid_grant(grant, digest, _now())
-                    and reference is not None and reference == self._verification_ref(packet))
+            return self._current_approval(connection, company_id, approval_id) is not None
+
+    def _current_approval(self, connection, company_id, approval_id):
+        """Revalidate inside the caller’s existing database snapshot or writer transaction."""
+        event = _latest(connection, company_id)
+        if event is None or event["decision"] != "Approved" or event["id"] != approval_id:
+            return None
+        try:
+            request = _request(connection, event["request_id"])
+            packet = self._current_packet(connection, request)
+            reference = event["evidence_verification_ref"]
+            digest = _command(request, "Approved", event["reason"], verification_ref=reference)
+            grant = ReviewerGrant(event["issuer"], event["subject"], event["audience"],
+                                  ReviewerRole(event["reviewer_role"]), event["grant_id"],
+                                  event["valid_from"], event["valid_until"])
+            if not _time(grant.valid_from) <= _time(event["decided_at"]) < _time(grant.valid_until):
+                return None
+        except (ValueError, StaleReviewRequest):
+            return None
+        if (event["revision"] == request["prior_revision"] + 1
+                and event["command_fingerprint"] == digest and self._valid_grant(grant, digest, _now())
+                and reference is not None and reference == self._verification_ref(packet)):
+            return dict(event), packet
+        return None
 
 
 def _approval(connection, approval_id):

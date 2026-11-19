@@ -596,7 +596,7 @@ class SimulatedBudgetTests(unittest.TestCase):
         initialize_database(legacy)
         self.assertEqual(get_workflow_status(legacy, workflow_id)["stage_receipts"], prior)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
             self.assertIsNotNone(connection.execute("SELECT id FROM companies WHERE id=?", (fixture_organization["id"],)).fetchone())
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")

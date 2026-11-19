@@ -376,7 +376,7 @@ class BudgetMigrationAndPersistenceTests(EmailEnrichmentTestCase):
         initialize_database(legacy)
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({"email_enrichment_runs", "email_enrichment_attempts", "email_enrichment_events",
                              "email_enrichment_candidates", "email_verification_records"}.issubset(tables))
@@ -406,7 +406,7 @@ class BudgetMigrationAndPersistenceTests(EmailEnrichmentTestCase):
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v4'").fetchone())
         initialize_database(legacy)
         with connect_database(legacy) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
 
     def test_attempt_and_candidate_persist_transactionally_and_remain_not_verified(self):
         registry = ProviderRegistry(make_specs(), {"findymail": QueueAdapter([email_result("ada@northstar.example.test")])})

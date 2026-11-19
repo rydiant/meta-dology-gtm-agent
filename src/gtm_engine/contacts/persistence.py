@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..database import connect_database
-from ..repository import create_contact_with_evidence, get_company
+from ..repository import _insert_contact_with_evidence, create_contact_with_evidence, get_company
 from .evidence import validate_contact_evidence
 from .normalization import normalize_identity, normalize_profile_url
 
@@ -32,6 +32,36 @@ def persist_contact_candidate(
     company = get_company(company_id, db_path=db_path)
     if company is None:
         raise ValueError("The candidate company does not exist.")
+    validated, db_evidence = _prepare_candidate(candidate, company, today)
+    try:
+        saved = create_contact_with_evidence(
+            company_id,
+            full_name=validated.get("full_name"),
+            job_title=validated.get("job_title"),
+            linkedin_url=validated.get("profile_url"),
+            email_address=None,
+            evidence=db_evidence,
+            db_path=db_path,
+        )
+    except PermissionError as error:
+        raise ContactPersistenceBlocked(str(error)) from error
+    with connect_database(db_path) as connection:
+        return _contact_result(connection, company_id, saved["id"], validated, db_evidence)
+
+
+def _persist_contact_candidate(connection, candidate, company):
+    """Persist a candidate inside the handoff's authorized transaction."""
+    validated, db_evidence = _prepare_candidate(candidate, company, None)
+    saved = _insert_contact_with_evidence(
+        connection, company["id"], full_name=validated.get("full_name"), job_title=validated.get("job_title"),
+        linkedin_url=validated.get("profile_url"), evidence=db_evidence,
+    )
+    return _contact_result(connection, company["id"], saved["id"], validated, db_evidence)
+
+
+def _prepare_candidate(candidate, company, today):
+    if candidate.get("company_id") != company["id"]:
+        raise ValueError("Candidate company ID does not match the stored company.")
     if normalize_identity(candidate.get("company_name")) != normalize_identity(company["company_name"]):
         raise ValueError("Candidate company identity does not match the stored company.")
     if normalize_profile_url(candidate.get("profile_url")) is None:
@@ -58,23 +88,14 @@ def persist_contact_candidate(
         }
         for item in validated["evidence"]
     ]
-    try:
-        saved = create_contact_with_evidence(
-            company_id,
-            full_name=validated.get("full_name"),
-            job_title=validated.get("job_title"),
-            linkedin_url=validated.get("profile_url"),
-            email_address=None,
-            evidence=db_evidence,
-            db_path=db_path,
-        )
-    except PermissionError as error:
-        raise ContactPersistenceBlocked(str(error)) from error
-    with connect_database(db_path) as connection:
-        readback = connection.execute("SELECT * FROM contacts WHERE id = ? AND company_id = ?", (saved["id"], company_id)).fetchone()
-        evidence_rows = [dict(row) for row in connection.execute(
-            "SELECT * FROM source_evidence WHERE contact_id = ? AND company_id = ? ORDER BY id", (saved["id"], company_id)
-        )]
+    return validated, db_evidence
+
+
+def _contact_result(connection, company_id, contact_id, validated, db_evidence):
+    readback = connection.execute("SELECT * FROM contacts WHERE id = ? AND company_id = ?", (contact_id, company_id)).fetchone()
+    evidence_rows = [dict(row) for row in connection.execute(
+        "SELECT * FROM source_evidence WHERE contact_id = ? AND company_id = ? ORDER BY id", (contact_id, company_id)
+    )]
     if readback is None or len(evidence_rows) != len(db_evidence):
         raise RuntimeError("Contact and evidence readback did not match the committed record.")
     return {

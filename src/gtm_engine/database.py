@@ -9,7 +9,7 @@ from typing import Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gtm_engine.db"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 _SIMULATION_SCHEMA = {
     ("table", "workflow_simulated_budgets"),
@@ -43,6 +43,13 @@ _PILOT_REVIEW_SCHEMA = {
     ("trigger", "pilot_review_request_no_update"), ("trigger", "pilot_review_request_no_delete"),
     ("trigger", "pilot_review_event_no_update"), ("trigger", "pilot_review_event_no_delete"),
 }
+_PILOT_HANDOFF_SCHEMA = {
+    ("table", "pilot_handoffs"), ("table", "pilot_handoff_contacts"),
+    ("index", "pilot_handoff_one_unsettled_company"),
+    ("trigger", "pilot_handoff_insert_guard"), ("trigger", "pilot_handoff_transition"),
+    ("trigger", "pilot_handoff_no_delete"), ("trigger", "pilot_handoff_contact_insert_guard"),
+    ("trigger", "pilot_handoff_contact_no_update"), ("trigger", "pilot_handoff_contact_no_delete"),
+}
 
 
 def validate_simulation_schema(connection: sqlite3.Connection) -> None:
@@ -72,6 +79,12 @@ def validate_schema_guards(connection: sqlite3.Connection, version: int) -> None
         )}
         if not _PILOT_REVIEW_SCHEMA <= installed:
             raise RuntimeError("Schema v10 is missing required pilot review storage or guards.")
+    if version >= 11:
+        installed = {tuple(row) for row in connection.execute(
+            "SELECT type, name FROM sqlite_schema WHERE name GLOB 'pilot_handoff*'"
+        )}
+        if not _PILOT_HANDOFF_SCHEMA <= installed:
+            raise RuntimeError("Schema v11 is missing required pilot handoff storage or guards.")
 
 
 def _database_path(path: str | Path | None = None) -> Path:

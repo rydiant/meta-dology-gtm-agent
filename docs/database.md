@@ -49,6 +49,8 @@ New upstream receipts exclude contact-linked evidence and later company decision
 
 [Migration v10](../src/gtm_engine/migrations/0010_pilot_review.sql) adds append-only pilot review requests and decision events, with same-company foreign keys, monotonic review revisions, and single-use acknowledgement references. Existing history remains in place. The pilot authority defaults to deny-all and Contact Discovery remains blocked. [Pilot Readiness 1B](pilot-readiness-1b-results.md)
 
+[Migration v11](../src/gtm_engine/migrations/0011_pilot_handoff.sql) adds company-scoped pilot handoff checkpoints and same-company contact links. It preserves historical receipt scopes and keeps normal workflow dispatch blocked. New workflow receipts scope 1A captures separately through the pilot review and handoff binding. [Pilot Readiness 2](pilot-readiness-2-results.md)
+
 ## Legacy workflow status and checkpoint recovery
 
 Workflow runs, steps, and enrichment attempt records use these statuses: `Pending`, `Processing`, `Completed`, `Needs Review`, and `Failed`. These describe processing state, not ICP qualification status.

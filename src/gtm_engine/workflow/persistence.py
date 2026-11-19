@@ -260,7 +260,7 @@ def persist_workflow_plan(
         connection.close()
 
 
-def _snapshot_ids(connection, stage_id, company_ids, *, qualification_inputs_only=False):
+def _snapshot_ids(connection, stage_id, company_ids, *, qualification_inputs_only=False, exclude_pilot_captures=False):
     """Discovery owns company-level sources. Later stages also depend on project membership."""
     ids = _canonical_json(company_ids)
     scope = "company_id IN (SELECT value FROM json_each(?))"
@@ -271,6 +271,8 @@ def _snapshot_ids(connection, stage_id, company_ids, *, qualification_inputs_onl
         projects = [row[0] for row in connection.execute(f"SELECT id FROM projects WHERE {scope} ORDER BY id", (ids,))]
     if qualification_inputs_only:
         scope += " AND contact_id IS NULL"
+    if exclude_pilot_captures:
+        scope += " AND evidence_type <> 'offline_source_capture'"
     evidence = [row[0] for row in connection.execute(f"SELECT id FROM source_evidence WHERE {scope} ORDER BY id", (ids,))]
     return projects, evidence
 
@@ -376,9 +378,11 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str, *, check_sour
                         or row["stage_status"] != receipt["outcome_status"]):
                     raise ValueError("service result does not match its immutable receipt")
                 outcome = json.loads(receipt["outcome_json"])
-                if not isinstance(outcome, dict) or outcome.get("snapshot_scope") not in {None, "qualification_inputs"}:
+                if not isinstance(outcome, dict) or outcome.get("snapshot_scope") not in {
+                    None, "qualification_inputs", "workflow_inputs",
+                }:
                     raise ValueError("invalid snapshot scope")
-                qualification_inputs_only = outcome.get("snapshot_scope") == "qualification_inputs"
+                qualification_inputs_only = outcome.get("snapshot_scope") is not None
                 record_ids = json.loads(receipt["record_ids_json"])
                 evidence_ids = json.loads(receipt["evidence_ids_json"])
                 company_ids = json.loads(receipt["snapshot_company_ids_json"])
@@ -386,6 +390,7 @@ def _load_locked(connection: sqlite3.Connection, workflow_id: str, *, check_sour
                 snapshot_evidence_ids = json.loads(receipt["snapshot_evidence_ids_json"])
                 if check_sources and (project_ids, snapshot_evidence_ids) != _snapshot_ids(
                     connection, row["stage_id"], company_ids, qualification_inputs_only=qualification_inputs_only,
+                    exclude_pilot_captures=outcome.get("snapshot_scope") == "workflow_inputs",
                 ):
                     raise ValueError("snapshot membership changed")
                 if not set(evidence_ids).issubset(snapshot_evidence_ids):
@@ -473,6 +478,13 @@ def get_workflow_status(database_path: str | Path, workflow_id: str) -> dict[str
                 ).fetchall()
             ],
         }
+        if connection.execute("PRAGMA user_version").fetchone()[0] >= 11:
+            result["pilot_handoff_checkpoints"] = [dict(row) for row in connection.execute(
+                """SELECT id, company_id, approval_id, status, attempt_count, reason,
+                          created_at, claimed_at, dispatch_started_at, completed_at
+                   FROM pilot_handoffs WHERE workflow_run_id=? ORDER BY company_id""",
+                (normalized_id,),
+            )]
         connection.commit()
         return result
     except sqlite3.Error as error:

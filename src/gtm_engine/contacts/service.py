@@ -42,7 +42,13 @@ def discover_contacts(
             "candidates": [], "review_items": [], "rejected": [], "duplicates": [],
             "provider_invoked": False,
         }
-    active_provider = provider or DisabledPeopleProvider()
+    with connect_database(db_path) as connection:
+        return _discover_company(connection, normalized, company, provider or DisabledPeopleProvider(),
+                                 evidence_by_profile, today)
+
+
+def _discover_company(connection, normalized, company, active_provider, evidence_by_profile, today=None):
+    """Execute the shared contact discovery and evidence validation after the owning gate."""
     try:
         raw_rows = active_provider.search_people(company, normalized)
     except ProviderUnavailable as error:
@@ -66,8 +72,9 @@ def discover_contacts(
         independent_evidence = evidence_map.get(profile, []) if profile else []
         validate_contact_evidence(candidate, independent_evidence, allowed_personas=normalized["target_personas"], today=today)
         reviewed.append(candidate)
-    with connect_database(db_path) as connection:
-        existing = [dict(row) for row in connection.execute("SELECT id, company_id, full_name, linkedin_url FROM contacts WHERE company_id = ?", (company["id"],))]
+    existing = [dict(row) for row in connection.execute(
+        "SELECT id, company_id, full_name, linkedin_url FROM contacts WHERE company_id = ?", (company["id"],)
+    )]
     unique, duplicates = partition_duplicates(reviewed, existing)
     accepted = [item for item in unique if item["research_status"] == "Accepted"]
     accepted.sort(key=lambda item: (int(str(item.get("persona_priority", "priority_9")).split("_")[-1]), item.get("full_name") or ""))

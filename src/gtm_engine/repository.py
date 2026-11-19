@@ -280,72 +280,83 @@ def create_contact_with_evidence(
 
     if linkedin_url is not None and _normalize_profile_url(linkedin_url) is None:
         raise ValueError("Contact profile URL must be a credential-free HTTP(S) URL.")
-    record_id, timestamp = _new_id(), utc_timestamp(now)
-    evidence = evidence or []
     with connect_database(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         if not can_discover_contacts(company_id, db_path=db_path):
             raise PermissionError("Contact persistence is blocked by the qualification eligibility gate.")
-        existing = None
-        if linkedin_url:
-            normalized = _normalize_profile_url(linkedin_url)
-            existing = next((row for row in connection.execute(
-                "SELECT * FROM contacts WHERE company_id = ? AND linkedin_url IS NOT NULL", (company_id,)
-            ) if _normalize_profile_url(row["linkedin_url"]) == normalized), None)
-        if existing is not None:
-            raise ValueError("A contact with this profile URL already exists for the company.")
-        connection.execute(
-            """INSERT INTO contacts (
-                   id, company_id, full_name, job_title, linkedin_url, email_address,
-                   email_verification_status, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record_id, company_id, full_name, job_title, linkedin_url, email_address,
-             email_verification_status, timestamp, timestamp),
+        return _insert_contact_with_evidence(
+            connection, company_id, full_name=full_name, job_title=job_title, linkedin_url=linkedin_url,
+            email_address=email_address, email_verification_status=email_verification_status, evidence=evidence, now=now,
         )
-        for item in evidence:
-            if not isinstance(item, dict):
-                raise ValueError("Contact evidence must contain object records.")
-            source_url = item.get("source_url")
-            claim = item.get("claim_supported")
-            evidence_type = item.get("evidence_type")
-            accessed_at = item.get("date_accessed")
-            published_at = item.get("published_at")
-            metadata = item.get("evidence_metadata")
-            metadata_json = None
-            if metadata is not None:
-                if not isinstance(metadata, dict):
-                    raise ValueError("Evidence metadata must be an object or null.")
-                metadata_json = _evidence_metadata_json(metadata)
-            if published_at is not None:
-                if not isinstance(published_at, str):
-                    raise ValueError("Evidence publication date must be ISO text or null.")
-                try:
-                    date.fromisoformat(published_at[:10])
-                except ValueError as error:
-                    raise ValueError("Evidence publication date must be ISO text or null.") from error
-            parsed_url = urlsplit(source_url) if isinstance(source_url, str) else None
+
+
+def _insert_contact_with_evidence(
+    connection, company_id, *, full_name=None, job_title=None, linkedin_url=None, email_address=None,
+    email_verification_status="Unknown", evidence=None, now=None,
+):
+    """Insert validated rows in a transaction already authorized by the owning service."""
+    record_id, timestamp = _new_id(), utc_timestamp(now)
+    evidence = evidence or []
+    existing = None
+    if linkedin_url:
+        normalized = _normalize_profile_url(linkedin_url)
+        existing = next((row for row in connection.execute(
+            "SELECT * FROM contacts WHERE company_id = ? AND linkedin_url IS NOT NULL", (company_id,)
+        ) if _normalize_profile_url(row["linkedin_url"]) == normalized), None)
+    if existing is not None:
+        raise ValueError("A contact with this profile URL already exists for the company.")
+    connection.execute(
+        """INSERT INTO contacts (
+               id, company_id, full_name, job_title, linkedin_url, email_address,
+               email_verification_status, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (record_id, company_id, full_name, job_title, linkedin_url, email_address,
+         email_verification_status, timestamp, timestamp),
+    )
+    for item in evidence:
+        if not isinstance(item, dict):
+            raise ValueError("Contact evidence must contain object records.")
+        source_url = item.get("source_url")
+        claim = item.get("claim_supported")
+        evidence_type = item.get("evidence_type")
+        accessed_at = item.get("date_accessed")
+        published_at = item.get("published_at")
+        metadata = item.get("evidence_metadata")
+        metadata_json = None
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise ValueError("Evidence metadata must be an object or null.")
+            metadata_json = _evidence_metadata_json(metadata)
+        if published_at is not None:
+            if not isinstance(published_at, str):
+                raise ValueError("Evidence publication date must be ISO text or null.")
             try:
-                parsed_access = datetime.fromisoformat(accessed_at.replace("Z", "+00:00")) if isinstance(accessed_at, str) else None
-            except ValueError:
-                parsed_access = None
-            if (parsed_url is None or parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname
-                    or _normalize_profile_url(source_url) is None
-                    or parsed_url.username or parsed_url.password
-                    or parsed_access is None or parsed_access.tzinfo is None
-                    or not isinstance(claim, str) or not claim.strip()
-                    or not isinstance(evidence_type, str) or not evidence_type.strip()
-                    or not isinstance(accessed_at, str) or not accessed_at.strip()):
-                raise ValueError("Contact evidence requires an HTTP(S) source, claim, type, and access timestamp.")
-            connection.execute(
-                """INSERT INTO source_evidence (
-                       id, company_id, contact_id, source_url, source_title,
-                       claim_supported, evidence_type, date_accessed, created_at,
-                       published_at, evidence_metadata_json
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (_new_id(), company_id, record_id, source_url, item.get("source_title"),
-                 claim, evidence_type, accessed_at, timestamp, published_at, metadata_json),
-            )
-        row = connection.execute("SELECT * FROM contacts WHERE id = ?", (record_id,)).fetchone()
+                date.fromisoformat(published_at[:10])
+            except ValueError as error:
+                raise ValueError("Evidence publication date must be ISO text or null.") from error
+        parsed_url = urlsplit(source_url) if isinstance(source_url, str) else None
+        try:
+            parsed_access = datetime.fromisoformat(accessed_at.replace("Z", "+00:00")) if isinstance(accessed_at, str) else None
+        except ValueError:
+            parsed_access = None
+        if (parsed_url is None or parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname
+                or _normalize_profile_url(source_url) is None
+                or parsed_url.username or parsed_url.password
+                or parsed_access is None or parsed_access.tzinfo is None
+                or not isinstance(claim, str) or not claim.strip()
+                or not isinstance(evidence_type, str) or not evidence_type.strip()
+                or not isinstance(accessed_at, str) or not accessed_at.strip()):
+            raise ValueError("Contact evidence requires an HTTP(S) source, claim, type, and access timestamp.")
+        connection.execute(
+            """INSERT INTO source_evidence (
+                   id, company_id, contact_id, source_url, source_title,
+                   claim_supported, evidence_type, date_accessed, created_at,
+                   published_at, evidence_metadata_json
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (_new_id(), company_id, record_id, source_url, item.get("source_title"),
+             claim, evidence_type, accessed_at, timestamp, published_at, metadata_json),
+        )
+    row = connection.execute("SELECT * FROM contacts WHERE id = ?", (record_id,)).fetchone()
     return dict(row)
 
 
