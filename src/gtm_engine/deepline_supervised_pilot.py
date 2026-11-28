@@ -28,15 +28,19 @@ PEOPLE = "search_contact"
 EMAIL = "datagma_find_email"
 VERIFY = "millionverifier_verify_email"
 # Hundredths of a credit. Both the quote and unit must match before dispatch.
+PROJECT_SEARCHES = (
+    'US municipal development agreement "total development cost" "million" mixed-use developer',
+    'site:.gov planning commission multifamily development "total project cost" "million" applicant',
+    'US real estate developer announces groundbreaking "development cost" "million" mixed-use construction',
+)
+
 LIMITS = {
-    BRAVE: (10, 8, r"0\.1 Deepline credits / \$0\.01 per call \(managed by Deepline\)"),
+    BRAVE: (10, len(PROJECT_SEARCHES), r"0\.1 Deepline credits / \$0\.01 per call \(managed by Deepline\)"),
     COMPANY: (0, 1, r"Free"),
     PEOPLE: (0, 1, r"Free — [\d,]+ results remaining \(managed by Deepline\)"),
     EMAIL: (14, 1, r"0\.14 Deepline credits / \$0\.014 per result \(managed by Deepline\)"),
     VERIFY: (6, 1, r"0\.06 Deepline credits / \$0\.006 per result \(managed by Deepline\)"),
 }
-QUERY = ('US multifamily or mixed-use development under construction or planning '
-         '"total development cost" "million" developer city council development agreement')
 PROJECT_FIELDS = {
     "company_name", "company_website", "us_presence", "us_presence_url", "entity_type", "entity_url",
     "project_name", "developer_name", "developer_relationship", "developer_url",
@@ -156,8 +160,12 @@ class Deepline:
             payload = Path(handle.name)
             handle.write(json.dumps(inputs, ensure_ascii=True).encode())
         try:
-            return self._read(["tools", "execute", tool, "--input", "@" + str(payload),
-                               "--idempotency-key", operation])
+            response = self._read(["tools", "execute", tool, "--input", "@" + str(payload),
+                                   "--idempotency-key", operation])
+            echoes = [response[key] for key in ("idempotency_key", "idempotencyKey") if key in response]
+            if not echoes or any(echo != operation for echo in echoes):
+                raise PilotBlocked("Deepline did not confirm the operation key. The reservation is retained.")
+            return response
         finally:
             payload.unlink(missing_ok=True)
 
@@ -182,6 +190,28 @@ def posted_charge(data, request, tool):
         return None
     amount = Decimal(str(value)) * 100
     return int(amount) if amount.is_finite() and 0 <= amount == amount.to_integral_value() else None
+
+
+def provider_bound(tool, inputs, catalog):
+    bound, _, price_pattern = LIMITS[tool]
+    quote = catalog.get("cost")
+    if (catalog.get("id") != tool or catalog.get("connected") is not True
+            or not isinstance(quote, str) or not re.fullmatch(price_pattern, quote)):
+        raise PilotBlocked("Provider price, charging unit, or connection could not be verified.")
+    if tool == PEOPLE:
+        contract = catalog.get("inputs", {}).get("free_only", {})
+        if (inputs.get("free_only") is not True or contract.get("type") != "boolean"
+                or "Never charge overage" not in contract.get("description", "")):
+            raise PilotBlocked("People search must have a verified no-overage contract.")
+    if tool == EMAIL:
+        raise PilotBlocked("Datagma documents a per-result price without a hard maximum per request. No email lookup was dispatched.")
+    if tool == VERIFY:
+        email = inputs.get("email")
+        if (set(inputs) != {"email"} or not isinstance(email, str) or normalize_email(email) != email
+                or "Verify one email address" not in catalog.get("description", "")
+                or catalog.get("outputs", {}).get("email", {}).get("type") != "string"):
+            raise PilotBlocked("Single-mailbox verification billing could not be bounded.")
+    return bound
 
 
 class Budget:
@@ -210,7 +240,7 @@ class Budget:
                 raise PilotBlocked("Approval changed after this run began.")
             report["approval_sha256"] = fingerprint
             operations = report["operations"]
-            bound, _, quote_pattern = LIMITS[tool]
+            bound = LIMITS[tool][0]
             operation_id = digest([fingerprint, tool, inputs])
             receipt = pilot._private_file(self.directory, step + "-receipt.json", ".json")
             for name, event in operations.items():
@@ -234,14 +264,9 @@ class Budget:
                 if sum(o["tool"] == tool for o in operations.values()) >= approval["max_calls"][tool]:
                     raise PilotBlocked("Tool call limit exhausted.")
                 catalog = self.provider.describe(tool)
-                quote = catalog.get("cost")
-                if (catalog.get("id") != tool or catalog.get("connected") is not True
-                        or not isinstance(quote, str) or not re.fullmatch(quote_pattern, quote)):
-                    raise PilotBlocked("Provider price, charging unit, or connection could not be verified.")
-                if tool == PEOPLE and inputs.get("free_only") is not True:
-                    raise PilotBlocked("People search must prohibit overage.")
+                bound = provider_bound(tool, inputs, catalog)
                 event = operations[step] = {"id": operation_id, "tool": tool, "bound": bound,
-                                            "quote": quote, "posted": None, "reserved_at": now()}
+                                            "quote": catalog["cost"], "posted": None, "reserved_at": now()}
                 self._save(report)
                 response = self.provider.execute(tool, inputs, operation_id, self.directory)
                 result = json.loads(safe_raw_response(response, max_bytes=2_000_000))
@@ -410,13 +435,25 @@ def run(directory, approval_name, provider, ask=input):
         return read_json(path)
 
     with exclusive(directory / ".pilot.lock"):
-        first = budget.call("discovery", BRAVE, {"query": QUERY, "country": "us", "language": "en"})
-        hits = object_rows(raw_result(first), "data.results", "results")
+        search_count = approval["max_calls"].get(BRAVE, 0)
+        if not search_count:
+            raise PilotBlocked("No project discovery searches are approved.")
+        if approval["max_credit_hundredths"] < search_count * LIMITS[BRAVE][0]:
+            raise PilotBlocked("Budget cannot cover the approved project discovery searches.")
+        hits_by_url = {}
+        for index, query in enumerate(PROJECT_SEARCHES[:search_count], start=1):
+            result = budget.call(f"discovery-{index}", BRAVE, {"query": query, "country": "us", "language": "en"})
+            for hit in object_rows(raw_result(result), "data.results", "results"):
+                url = hit.get("url")
+                if isinstance(url, str) and pilot._source(url):
+                    hits_by_url.setdefault(url, {"url": url, "search": index, "job_id": result.get("job_id")})
+        hits = list(hits_by_url.values())
+        write_json(file("discovery-results.json"), hits)
         if not hits:
             publish(directory, None)
             raise PilotBlocked("Project-first search returned no usable hits.")
         review = reviewed_file("project-source-review.json",
-                               "Inspect discovery-receipt.json and the original sources. Save project-source-review.json and rerun.")
+                               "Inspect discovery-results.json and the original sources. Save project-source-review.json and rerun.")
         row = project_row(review, hits)
         write_json(file("source-register.json"), review["sources"])
         qualification = publish(directory, row)
@@ -498,7 +535,9 @@ def main(argv=None):
     try:
         directory = pilot._private_directory(args.private_dir)
         if args.dry_run:
-            print(f"Dry run, zero provider calls. Target: {args.target}. First research query: {QUERY}")
+            print(f"Dry run, zero provider calls. Target: {args.target}. Up to {len(PROJECT_SEARCHES)} research queries:")
+            for query in PROJECT_SEARCHES:
+                print(f"- {query}")
             return 0
         approval_for(directory, args.approval_file)
         run(directory, args.approval_file, Deepline())

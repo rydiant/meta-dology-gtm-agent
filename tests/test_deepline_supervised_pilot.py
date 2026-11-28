@@ -45,7 +45,9 @@ class FakeDeepline:
         return "Fictional workspace"
 
     def describe(self, tool):
-        return {"id": tool, "connected": True, "cost": self.quotes[tool]}
+        return {"id": tool, "connected": True, "cost": self.quotes[tool],
+                "inputs": {"free_only": {"type": "boolean", "description": "Never charge overage."}},
+                "description": "Verify one email address", "outputs": {"email": {"type": "string"}}}
 
     def execute(self, tool, inputs, operation, directory):
         self.calls.append((tool, inputs))
@@ -71,6 +73,7 @@ class SupervisedPilotTests(unittest.TestCase):
                          "approved_by": "Fictional operator", "max_credit_hundredths": 100,
                          "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                          "max_calls": {tool: limit for tool, (_, limit, _) in supervised.LIMITS.items()}}
+        self.approval["max_calls"][supervised.BRAVE] = 1
         self.save("approval.json", self.approval)
         self.budget = supervised.Budget(self.directory, "approval.json", self.provider)
 
@@ -99,6 +102,11 @@ class SupervisedPilotTests(unittest.TestCase):
 
     def full_run(self):
         supervised.run(self.directory, "approval.json", self.provider, lambda prompt: "APPROVE")
+
+    def simulate_documented_datagma_bound(self):
+        real_bound = supervised.provider_bound
+        return patch.object(supervised, "provider_bound", side_effect=lambda tool, inputs, catalog:
+                            14 if tool == supervised.EMAIL else real_bound(tool, inputs, catalog))
 
     def test_missing_invalid_approval_and_dry_run_make_no_calls(self):
         with self.assertRaises(supervised.PilotBlocked):
@@ -190,7 +198,7 @@ class SupervisedPilotTests(unittest.TestCase):
         self.save("project-source-review.json", self.project())
         self.save("contact-source-review.json", self.contact())
         self.provider.responses[supervised.EMAIL]["email"] = "person@other.example"
-        with self.assertRaisesRegex(supervised.PilotBlocked, "exact developer domain"):
+        with self.simulate_documented_datagma_bound(), self.assertRaisesRegex(supervised.PilotBlocked, "exact developer domain"):
             self.full_run()
         self.assertNotIn(supervised.VERIFY, [tool for tool, _ in self.provider.calls])
 
@@ -202,6 +210,37 @@ class SupervisedPilotTests(unittest.TestCase):
         self.assertEqual(supervised.verification_fields(receipt), (None, None))
         receipt["status"] = "completed"
         self.assertEqual(supervised.verification_fields(receipt), (MAIL, None))
+
+    def test_discovery_varies_queries_within_approval_and_deduplicates_links(self):
+        self.approval["max_calls"] = {supervised.BRAVE: 3}
+        self.approval["max_credit_hundredths"] = 30
+        self.save("approval.json", self.approval)
+        for _ in range(2):
+            with self.assertRaisesRegex(supervised.PilotBlocked, "original sources"):
+                self.full_run()
+        self.assertEqual([inputs["query"] for _, inputs in self.provider.calls], list(supervised.PROJECT_SEARCHES))
+        hits = supervised.read_json(self.directory / "discovery-results.json")
+        self.assertEqual([item["url"] for item in hits], [PROJECT])
+        self.assertFalse((self.directory / "qualification.json").exists())
+        self.assertEqual(self.budget._events()["posted_credit_hundredths"], 30)
+
+    def test_unknown_datagma_cap_blocks_after_manual_reviews(self):
+        self.save("project-source-review.json", self.project())
+        self.save("contact-source-review.json", self.contact())
+        with self.assertRaisesRegex(supervised.PilotBlocked, "hard maximum per request"):
+            self.full_run()
+        self.assertEqual([tool for tool, _ in self.provider.calls], [supervised.BRAVE, supervised.COMPANY, supervised.PEOPLE])
+        self.assertNotIn("enrichment", self.budget._events()["operations"])
+
+    def test_transport_requires_matching_echoed_operation_key(self):
+        transport = supervised.Deepline.__new__(supervised.Deepline)
+        with patch.object(transport, "_read", return_value={"idempotency_key": "wrong"}) as cli:
+            with self.assertRaisesRegex(supervised.PilotBlocked, "operation key"):
+                transport.execute(supervised.COMPANY, {"sql": "SELECT 1"}, "expected", self.directory)
+        args = cli.call_args.args[0]
+        self.assertEqual(args[:4], ["tools", "execute", supervised.COMPANY, "--input"])
+        self.assertTrue(args[4].startswith("@"))
+        self.assertEqual(args[5:], ["--idempotency-key", "expected"])
 
     def test_verification_outcomes_and_complete_phase_11_output(self):
         cases = [("valid", "send", True, "Valid"), ("invalid", "drop", False, "Invalid"),
@@ -217,7 +256,8 @@ class SupervisedPilotTests(unittest.TestCase):
                 supervised.write_json(directory / "approval.json", dict(self.approval, run_id=directory.name))
                 provider = FakeDeepline(self)
                 provider.responses[supervised.VERIFY]["result"] = dict(status=status, verdict=verdict, verified=verified)
-                supervised.run(directory, "approval.json", provider, lambda prompt: "APPROVE")
+                with self.simulate_documented_datagma_bound():
+                    supervised.run(directory, "approval.json", provider, lambda prompt: "APPROVE")
                 review = manual_pilot.assess(directory, "project-research.csv")[0]
                 self.assertEqual(review["qualification_status"], "Qualified")
                 self.assertEqual(review["email_verification_status"], f"{expected} (evidence supplied)")
