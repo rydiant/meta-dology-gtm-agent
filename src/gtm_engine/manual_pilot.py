@@ -152,7 +152,16 @@ def _email_evidence(directory: Path, row: dict, domain: str) -> dict:
             or any(not isinstance(value, str) or not value.strip() for value in report.values())):
         return out
     result = report["result"].strip().title()
-    source = _source(report["evidence_url"])
+    evidence_ref = report["evidence_url"]
+    source = _source(evidence_ref)
+    local = re.fullmatch(r"local:(verification-receipt\.json):([0-9a-f]{64})", evidence_ref)
+    if local:
+        try:
+            receipt = _private_file(directory, local[1], ".json").read_bytes()
+            if hashlib.sha256(receipt).hexdigest() == local[2]:
+                source = evidence_ref
+        except (OSError, ValueError):
+            pass
     evidence_lines = [line.strip() for line in report["evidence_excerpt"].splitlines()]
     evidence_addresses = [line.partition(":")[2].strip() for line in evidence_lines if line.lower().startswith("address:")]
     evidence_results = [line.partition(":")[2].strip().title() for line in evidence_lines if line.lower().startswith("result:")]
